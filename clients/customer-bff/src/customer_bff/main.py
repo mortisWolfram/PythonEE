@@ -1,9 +1,13 @@
-"""Entrypoint for the Customer BFF. Skeleton only — no business logic yet."""
-from fastapi import FastAPI
+"""Customer BFF entrypoint.
 
-app = FastAPI(title="PythonEE Customer BFF", version="0.1.0")
+Runtime (health, manifest, Kafka producer, core HTTP client) comes from
+``bff-kit``. Business endpoints are added in later phases.
+"""
 
+from pathlib import Path
 
-@app.get("/health")
-def health() -> dict[str, str]:
-    return {"status": "ok"}
+from bff_kit import create_app
+
+MANIFEST_PATH = Path(__file__).resolve().parents[2] / "client-manifest.yaml"
+
+app = create_app(manifest_path=MANIFEST_PATH)

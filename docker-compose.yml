@@ -17,7 +17,7 @@ services:
       KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
       KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
       KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
-      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
       CLUSTER_ID: MkU3OEVBNTcwNTJENDM2Qk
     healthcheck:
       test: ["CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list >/dev/null 2>&1 || exit 1"]
@@ -26,29 +26,19 @@ services:
       retries: 15
 
   kafka-init:
-    image: confluentinc/cp-kafka:7.6.0
+    image: apache/kafka:3.8.0
+    container_name: python-ee-kafka-init
     depends_on:
       kafka:
         condition: service_healthy
     volumes:
       - ./infra/kafka/create-topics.sh:/create-topics.sh:ro
-    entrypoint: [ "/bin/bash", "/create-topics.sh" ]
+    entrypoint: ["/bin/bash", "/create-topics.sh"]
     environment:
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
       KAFKA_REPLICATION_FACTOR: "1"
-
-  schema-registry:
-    image: confluentinc/cp-schema-registry:7.6.1
-    container_name: python-ee-schema-registry
-    depends_on:
-      kafka:
-        condition: service_healthy
-    ports:
-      - "8081:8081"
-    environment:
-      SCHEMA_REGISTRY_HOST_NAME: schema-registry
-      SCHEMA_REGISTRY_KAFKASTORE_BOOTSTRAP_SERVERS: PLAINTEXT://kafka:9092
-      SCHEMA_REGISTRY_LISTENERS: http://0.0.0.0:8081
+      KAFKA_TOPICS_BIN: /opt/kafka/bin/kafka-topics.sh
+    restart: "no"
 
   postgres:
     image: postgres:16-alpine
@@ -65,6 +55,149 @@ services:
       timeout: 5s
       retries: 10
 
+  core-migrate:
+    build:
+      context: .
+      dockerfile: docker/python-service.Dockerfile
+      args:
+        SERVICE: core
+        APP_MODULE: main:app
+        APP_PORT: "8000"
+    container_name: python-ee-core-migrate
+    command: ["uv", "run", "--no-sync", "alembic", "-c", "alembic.ini", "upgrade", "head"]
+    environment:
+      DATABASE_URL: postgresql+asyncpg://python-ee:python-ee@postgres:5432/python-ee
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  core:
+    build:
+      context: .
+      dockerfile: docker/python-service.Dockerfile
+      args:
+        SERVICE: core
+        APP_MODULE: main:app
+        APP_PORT: "8000"
+    container_name: python-ee-core
+    ports:
+      - "8000:8000"
+    environment:
+      DATABASE_URL: postgresql+asyncpg://python-ee:python-ee@postgres:5432/python-ee
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      KAFKA_GROUP_ID: python-ee-core
+      LOG_LEVEL: INFO
+      OUTBOX_POLL_INTERVAL_MS: "500"
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+      core-migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8000/health')\""]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  customer-bff:
+    build:
+      context: .
+      dockerfile: docker/python-service.Dockerfile
+      args:
+        SERVICE: clients/customer-bff
+        APP_MODULE: customer_bff.main:app
+        APP_PORT: "8001"
+    container_name: python-ee-customer-bff
+    ports:
+      - "8001:8001"
+    environment:
+      BFF_SERVICE_NAME: customer-bff
+      BFF_MANIFEST_PATH: /app/clients/customer-bff/client-manifest.yaml
+      BFF_CORE_API_URL: http://core:8000
+      BFF_KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      BFF_LOG_LEVEL: INFO
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+      core:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8001/health')\""]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  seller-bff:
+    build:
+      context: .
+      dockerfile: docker/python-service.Dockerfile
+      args:
+        SERVICE: clients/seller-bff
+        APP_MODULE: seller_bff.main:app
+        APP_PORT: "8002"
+    container_name: python-ee-seller-bff
+    ports:
+      - "8002:8002"
+    environment:
+      BFF_SERVICE_NAME: seller-bff
+      BFF_MANIFEST_PATH: /app/clients/seller-bff/client-manifest.yaml
+      BFF_CORE_API_URL: http://core:8000
+      BFF_KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      BFF_LOG_LEVEL: INFO
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+      core:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8002/health')\""]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  courier-bff:
+    build:
+      context: .
+      dockerfile: docker/python-service.Dockerfile
+      args:
+        SERVICE: clients/courier-bff
+        APP_MODULE: courier_bff.main:app
+        APP_PORT: "8003"
+    container_name: python-ee-courier-bff
+    ports:
+      - "8003:8003"
+    environment:
+      BFF_SERVICE_NAME: courier-bff
+      BFF_MANIFEST_PATH: /app/clients/courier-bff/client-manifest.yaml
+      BFF_CORE_API_URL: http://core:8000
+      BFF_KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      BFF_LOG_LEVEL: INFO
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+      core:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8003/health')\""]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  schema-registry:
+    image: confluentinc/cp-schema-registry:7.6.1
+    container_name: python-ee-schema-registry
+    profiles: ["schema-registry"]
+    depends_on:
+      kafka:
+        condition: service_healthy
+    ports:
+      - "8081:8081"
+    environment:
+      SCHEMA_REGISTRY_HOST_NAME: schema-registry
+      SCHEMA_REGISTRY_KAFKASTORE_BOOTSTRAP_SERVERS: PLAINTEXT://kafka:9092
+      SCHEMA_REGISTRY_LISTENERS: http://0.0.0.0:8081
+
   kafka-ui:
     image: provectuslabs/kafka-ui:latest
     container_name: python-ee-kafka-ui
@@ -76,4 +209,3 @@ services:
     environment:
       KAFKA_CLUSTERS_0_NAME: local
       KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:9092
-      KAFKA_CLUSTERS_0_SCHEMAREGISTRY: http://schema-registry:8081

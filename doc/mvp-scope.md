@@ -381,14 +381,14 @@ MVP считается выполненным, когда:
 - [x] ADR 0007–0011 приняты; ADR приведены к единой папке и нумерации.
 - [x] `contracts/bff-openapi.yaml` создан.
 - [x] JSON Schema событий/команд и `manifest.schema.json` созданы.
-- [ ] `contracts/topics.md` синхронизирован с `create-topics.sh` (Phase 1).
+- [x] `contracts/topics.md` синхронизирован с `create-topics.sh` (Phase 1).
 
 ### 7.2. Код
 
 - [ ] Core read API (`/api/v1/...`) реализован.
 - [ ] `delivery` модуль реализован; миграции применены.
 - [ ] `customer-bff`, `seller-bff`, `courier-bff` реализованы.
-- [ ] `bff-kit` реализован в объёме §10.3 architecture.
+- [x] `bff-kit` реализован в объёме §10.3 architecture.
 - [ ] SSE-статус работает.
 - [ ] Auth-stub и проверка видимости.
 - [ ] Seed/demo-скрипт.
@@ -403,10 +403,10 @@ MVP считается выполненным, когда:
 
 ### 7.4. Эксплуатация
 
-- [ ] `docker compose` поднимает core + BFF + инфраструктуру.
-- [ ] Топики создаются автоматически/скриптом.
+- [x] `docker compose` поднимает core + BFF + инфраструктуру.
+- [x] Топики создаются автоматически/скриптом.
 - [ ] CI зелёный (lint, types, tests, contracts).
-- [ ] README с быстрым стартом и демо-сценарием.
+- [x] README с быстрым стартом и демо-сценарием.
 
 ### 7.5. Приёмка
 
