@@ -1,0 +1,957 @@
+openapi: 3.1.0
+info:
+  title: PythonEE BFF API
+  version: 0.1.0
+  description: |
+    Публичный контракт трёх BFF: покупатель, продавец, курьер.
+    Write path — Kafka-команды (202 Accepted), read path — внутренний
+    core read API. Auth в MVP — dev-заголовки `X-User-Id` и `X-User-Role`.
+servers:
+  - url: http://localhost:8080
+    description: API gateway (маршрутизирует в BFF)
+tags:
+  - name: Customer
+    description: Покупатель
+  - name: Seller
+    description: Продавец
+  - name: Courier
+    description: Курьер
+  - name: Health
+    description: Проверки живости
+security:
+  - DevUserId: []
+    DevUserRole: []
+
+paths:
+  /customer/catalog:
+    get:
+      tags: [Customer]
+      operationId: listCatalog
+      summary: Список товаров
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+        - name: sellerId
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+        - name: q
+          in: query
+          required: false
+          schema:
+            type: string
+            maxLength: 128
+      responses:
+        '200':
+          description: Страница товаров
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CatalogPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /customer/catalog/{productId}:
+    get:
+      tags: [Customer]
+      operationId: getCatalogProduct
+      summary: Карточка товара
+      parameters:
+        - $ref: '#/components/parameters/ProductId'
+      responses:
+        '200':
+          description: Товар
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CatalogItem'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /customer/orders:
+    post:
+      tags: [Customer]
+      operationId: createOrder
+      summary: Оформить заказ
+      description: |
+        Публикует `orders.commands.create.v1`. Цена, name и sellerId
+        определяются каталогом на сервере; клиент передаёт только productId
+        и quantity. BFF вычисляет `orderId = uuid5(Idempotency-Key)` и
+        возвращает его в `202`, поэтому повтор с тем же ключом даёт тот же
+        заказ. До публикации BFF проверяет наличие/остаток через core read
+        API и возвращает 404/409/422 при очевидных ошибках. Ядро
+        перепроверяет данные асинхронно; расхождение из-за гонки — DLQ
+        (ограничение MVP).
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateOrderRequest'
+      responses:
+        '202':
+          description: Заказ принят в обработку
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrderAccepted'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    get:
+      tags: [Customer]
+      operationId: listCustomerOrders
+      summary: Список заказов покупателя
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+        - $ref: '#/components/parameters/OrderStatus'
+      responses:
+        '200':
+          description: Страница заказов
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrderPage'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /customer/orders/{orderId}:
+    get:
+      tags: [Customer]
+      operationId: getCustomerOrder
+      summary: Заказ покупателя
+      parameters:
+        - $ref: '#/components/parameters/OrderId'
+      responses:
+        '200':
+          description: Заказ
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Order'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /customer/orders/{orderId}/stream:
+    get:
+      tags: [Customer]
+      operationId: streamOrderStatus
+      summary: SSE-статус заказа
+      description: |
+        Server-Sent Events. При подключении BFF отдаёт snapshot, затем
+        стримит `order-status-changed`. Формат кадра:
+
+            event: status
+            id: 3
+            data: {"orderId":"...","status":"shipped","fromStatus":"new","changedAt":"...","version":3}
+
+        Heartbeat — комментарий `: ping` каждые 15 секунд.
+      parameters:
+        - $ref: '#/components/parameters/OrderId'
+        - $ref: '#/components/parameters/LastEventId'
+      responses:
+        '200':
+          description: Поток событий
+          content:
+            text/event-stream:
+              schema:
+                type: string
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /seller/orders:
+    get:
+      tags: [Seller]
+      operationId: listSellerOrders
+      summary: Заказы продавца
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+        - $ref: '#/components/parameters/OrderStatus'
+      responses:
+        '200':
+          description: Страница заказов (только позиции продавца)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SellerOrderPage'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /seller/orders/{orderId}:
+    get:
+      tags: [Seller]
+      operationId: getSellerOrder
+      summary: Заказ продавца
+      parameters:
+        - $ref: '#/components/parameters/OrderId'
+      responses:
+        '200':
+          description: Заказ (только позиции продавца, без PII покупателя)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SellerOrder'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /seller/orders/{orderId}/ship:
+    post:
+      tags: [Seller]
+      operationId: shipOrder
+      summary: Отгрузить свои позиции
+      parameters:
+        - $ref: '#/components/parameters/OrderId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+      responses:
+        '202':
+          description: Отгрузка принята; итоговый статус — асинхронно
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ShipAccepted'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /courier/deliveries:
+    get:
+      tags: [Courier]
+      operationId: listCourierDeliveries
+      summary: Доставки курьера
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+        - $ref: '#/components/parameters/DeliveryStatus'
+      responses:
+        '200':
+          description: Страница доставок
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeliveryPage'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /courier/deliveries/{deliveryId}:
+    get:
+      tags: [Courier]
+      operationId: getCourierDelivery
+      summary: Карточка доставки
+      parameters:
+        - $ref: '#/components/parameters/DeliveryId'
+      responses:
+        '200':
+          description: Доставка
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Delivery'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /courier/deliveries/{deliveryId}/delivered:
+    post:
+      tags: [Courier]
+      operationId: markDeliveryDelivered
+      summary: Отметить доставку выполненной
+      parameters:
+        - $ref: '#/components/parameters/DeliveryId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+      responses:
+        '202':
+          description: Отметка принята; результат обработки асинхронный
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeliveryAccepted'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /health:
+    get:
+      tags: [Health]
+      operationId: health
+      summary: Liveness
+      security: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status:
+                    type: string
+                    const: ok
+
+  /ready:
+    get:
+      tags: [Health]
+      operationId: ready
+      summary: Readiness
+      security: []
+      responses:
+        '200':
+          description: Ready
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status:
+                    type: string
+                    const: ready
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+components:
+  securitySchemes:
+    DevUserId:
+      type: apiKey
+      in: header
+      name: X-User-Id
+      description: UUID пользователя (dev/MVP)
+    DevUserRole:
+      type: apiKey
+      in: header
+      name: X-User-Role
+      description: customer | seller | courier (dev/MVP)
+    DevTenantId:
+      type: apiKey
+      in: header
+      name: X-Tenant-Id
+      description: Опциональный tenant (dev/MVP)
+
+  parameters:
+    Page:
+      name: page
+      in: query
+      required: false
+      schema:
+        type: integer
+        minimum: 1
+        default: 1
+    PageSize:
+      name: pageSize
+      in: query
+      required: false
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 20
+    ProductId:
+      name: productId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    OrderId:
+      name: orderId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    DeliveryId:
+      name: deliveryId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    OrderStatus:
+      name: status
+      in: query
+      required: false
+      schema:
+        $ref: '#/components/schemas/OrderStatus'
+    DeliveryStatus:
+      name: status
+      in: query
+      required: false
+      schema:
+        $ref: '#/components/schemas/DeliveryStatus'
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      schema:
+        type: string
+        format: uuid
+      description: Превращается в messageId команды; повтор с тем же ключом безопасен.
+    RequestId:
+      name: X-Request-Id
+      in: header
+      required: false
+      schema:
+        type: string
+        format: uuid
+    LastEventId:
+      name: Last-Event-ID
+      in: header
+      required: false
+      schema:
+        type: string
+      description: Последний полученный version для реконнекта SSE.
+
+  responses:
+    BadRequest:
+      description: Неверный запрос
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    Unauthorized:
+      description: Нет/невалидны заголовки идентичности
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    Forbidden:
+      description: Нет доступа к ресурсу
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    NotFound:
+      description: Ресурс не найден
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    Conflict:
+      description: Конфликт состояния (повторная отгрузка, остаток, доставка)
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    UnprocessableEntity:
+      description: Семантическая ошибка валидации
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    ServiceUnavailable:
+      description: Зависимость недоступна
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+
+  schemas:
+    Money:
+      type: object
+      additionalProperties: false
+      required: [amount, currency]
+      properties:
+        amount:
+          type: string
+          pattern: '^\d+(\.\d{1,2})?$'
+          examples: ['100.00']
+        currency:
+          type: string
+          pattern: '^[A-Z]{3}$'
+          examples: [RUB]
+
+    Address:
+      type: object
+      additionalProperties: false
+      required: [country, city, street, building, postalCode]
+      properties:
+        country:
+          type: string
+          minLength: 2
+          maxLength: 2
+        city:
+          type: string
+          minLength: 1
+          maxLength: 128
+        street:
+          type: string
+          minLength: 1
+          maxLength: 256
+        building:
+          type: string
+          minLength: 1
+          maxLength: 32
+        apartment:
+          type: string
+          maxLength: 32
+        postalCode:
+          type: string
+          minLength: 3
+          maxLength: 16
+
+    Recipient:
+      type: object
+      additionalProperties: false
+      required: [name, phone]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 256
+        phone:
+          type: string
+          pattern: '^\+?[0-9]{7,15}$'
+
+    OrderStatus:
+      type: string
+      enum: [new, partially_shipped, shipped, delivered]
+
+    DeliveryStatus:
+      type: string
+      enum: [pending_assignment, assigned, picked_up, delivered, failed]
+
+    CatalogItem:
+      type: object
+      additionalProperties: false
+      required: [productId, sellerId, name, price, availableQuantity]
+      properties:
+        productId:
+          type: string
+          format: uuid
+        sellerId:
+          type: string
+          format: uuid
+        name:
+          type: string
+        price:
+          $ref: '#/components/schemas/Money'
+        availableQuantity:
+          type: integer
+          minimum: 0
+
+    CatalogPage:
+      type: object
+      additionalProperties: false
+      required: [items, page, pageSize, total]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/CatalogItem'
+        page:
+          type: integer
+          minimum: 1
+        pageSize:
+          type: integer
+          minimum: 1
+          maximum: 100
+        total:
+          type: integer
+          minimum: 0
+
+    CreateOrderItem:
+      type: object
+      additionalProperties: false
+      required: [productId, quantity]
+      properties:
+        productId:
+          type: string
+          format: uuid
+        quantity:
+          type: integer
+          minimum: 1
+          maximum: 1000
+
+    CreateOrderRequest:
+      type: object
+      additionalProperties: false
+      required: [items, deliveryAddress, recipient]
+      properties:
+        items:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items:
+            $ref: '#/components/schemas/CreateOrderItem'
+        deliveryAddress:
+          $ref: '#/components/schemas/Address'
+        recipient:
+          $ref: '#/components/schemas/Recipient'
+        comment:
+          type: string
+          maxLength: 1000
+
+    OrderItem:
+      type: object
+      additionalProperties: false
+      required: [productId, sellerId, name, quantity, unitPrice, shipped]
+      properties:
+        productId:
+          type: string
+          format: uuid
+        sellerId:
+          type: string
+          format: uuid
+        name:
+          type: string
+        quantity:
+          type: integer
+          minimum: 1
+        unitPrice:
+          $ref: '#/components/schemas/Money'
+        shipped:
+          type: boolean
+
+    Order:
+      type: object
+      additionalProperties: false
+      required:
+        - orderId
+        - customerId
+        - status
+        - items
+        - totalAmount
+        - deliveryAddress
+        - recipient
+        - createdAt
+        - version
+      properties:
+        orderId:
+          type: string
+          format: uuid
+        customerId:
+          type: string
+          format: uuid
+        status:
+          $ref: '#/components/schemas/OrderStatus'
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/OrderItem'
+        totalAmount:
+          $ref: '#/components/schemas/Money'
+        deliveryAddress:
+          $ref: '#/components/schemas/Address'
+        recipient:
+          $ref: '#/components/schemas/Recipient'
+        createdAt:
+          type: string
+          format: date-time
+        shippedAt:
+          type: [string, 'null']
+          format: date-time
+        deliveredAt:
+          type: [string, 'null']
+          format: date-time
+        version:
+          type: integer
+          minimum: 1
+
+    OrderPage:
+      type: object
+      additionalProperties: false
+      required: [items, page, pageSize, total]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Order'
+        page:
+          type: integer
+          minimum: 1
+        pageSize:
+          type: integer
+          minimum: 1
+          maximum: 100
+        total:
+          type: integer
+          minimum: 0
+
+    SellerOrderItem:
+      type: object
+      additionalProperties: false
+      required: [productId, name, quantity, unitPrice, shipped]
+      properties:
+        productId:
+          type: string
+          format: uuid
+        name:
+          type: string
+        quantity:
+          type: integer
+          minimum: 1
+        unitPrice:
+          $ref: '#/components/schemas/Money'
+        shipped:
+          type: boolean
+
+    SellerOrder:
+      type: object
+      additionalProperties: false
+      required: [orderId, status, items, createdAt, version]
+      description: |
+        Заказ глазами продавца. Содержит только его позиции; адрес,
+        телефон получателя, customerId и общая сумма заказа не раскрываются.
+      properties:
+        orderId:
+          type: string
+          format: uuid
+        status:
+          $ref: '#/components/schemas/OrderStatus'
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/SellerOrderItem'
+        createdAt:
+          type: string
+          format: date-time
+        shippedAt:
+          type: [string, 'null']
+          format: date-time
+        deliveredAt:
+          type: [string, 'null']
+          format: date-time
+        version:
+          type: integer
+          minimum: 1
+
+    SellerOrderPage:
+      type: object
+      additionalProperties: false
+      required: [items, page, pageSize, total]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/SellerOrder'
+        page:
+          type: integer
+          minimum: 1
+        pageSize:
+          type: integer
+          minimum: 1
+          maximum: 100
+        total:
+          type: integer
+          minimum: 0
+
+    OrderAccepted:
+      type: object
+      additionalProperties: false
+      required: [orderId, status, statusUrl]
+      properties:
+        orderId:
+          type: string
+          format: uuid
+        status:
+          type: string
+          const: new
+        statusUrl:
+          type: string
+          format: uri-reference
+          examples: ['/customer/orders/6f6f...']
+
+    ShipAccepted:
+      type: object
+      additionalProperties: false
+      required: [orderId, statusUrl]
+      description: |
+        Отгрузка принята. Итоговый статус (`partially_shipped`/`shipped`)
+        появляется после обработки команды; клиент читает его через
+        `GET /seller/orders/{orderId}` или polling.
+      properties:
+        orderId:
+          type: string
+          format: uuid
+        statusUrl:
+          type: string
+          format: uri-reference
+          examples: ['/seller/orders/6f6f...']
+
+    DeliveryAccepted:
+      type: object
+      additionalProperties: false
+      required: [deliveryId, statusUrl]
+      description: |
+        Отметка доставки принята. `delivered` появляется после обработки
+        команды; клиент читает доставку/заказ через read API.
+      properties:
+        deliveryId:
+          type: string
+          format: uuid
+        statusUrl:
+          type: string
+          format: uri-reference
+          examples: ['/courier/deliveries/7f7f...']
+
+    OrderStatusEvent:
+      type: object
+      additionalProperties: false
+      required: [orderId, status, changedAt, version]
+      properties:
+        orderId:
+          type: string
+          format: uuid
+        status:
+          $ref: '#/components/schemas/OrderStatus'
+        fromStatus:
+          $ref: '#/components/schemas/OrderStatus'
+        changedAt:
+          type: string
+          format: date-time
+        version:
+          type: integer
+          minimum: 1
+
+    DeliveryOrderItem:
+      type: object
+      additionalProperties: false
+      required: [productId, name, quantity]
+      properties:
+        productId:
+          type: string
+          format: uuid
+        name:
+          type: string
+        quantity:
+          type: integer
+          minimum: 1
+
+    DeliveryOrderSummary:
+      type: object
+      additionalProperties: false
+      required: [itemsCount, items]
+      properties:
+        itemsCount:
+          type: integer
+          minimum: 1
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/DeliveryOrderItem'
+
+    Delivery:
+      type: object
+      additionalProperties: false
+      required:
+        - deliveryId
+        - orderId
+        - courierId
+        - status
+        - address
+        - recipient
+        - orderSummary
+        - version
+      properties:
+        deliveryId:
+          type: string
+          format: uuid
+        orderId:
+          type: string
+          format: uuid
+        courierId:
+          type: [string, 'null']
+          format: uuid
+          description: null, пока доставка в pending_assignment.
+        status:
+          $ref: '#/components/schemas/DeliveryStatus'
+        address:
+          $ref: '#/components/schemas/Address'
+        recipient:
+          $ref: '#/components/schemas/Recipient'
+        orderSummary:
+          $ref: '#/components/schemas/DeliveryOrderSummary'
+        assignedAt:
+          type: [string, 'null']
+          format: date-time
+        deliveredAt:
+          type: [string, 'null']
+          format: date-time
+        version:
+          type: integer
+          minimum: 1
+
+    DeliveryPage:
+      type: object
+      additionalProperties: false
+      required: [items, page, pageSize, total]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Delivery'
+        page:
+          type: integer
+          minimum: 1
+        pageSize:
+          type: integer
+          minimum: 1
+          maximum: 100
+        total:
+          type: integer
+          minimum: 0
+
+    Problem:
+      type: object
+      additionalProperties: true
+      required: [type, title, status]
+      properties:
+        type:
+          type: string
+          format: uri
+        title:
+          type: string
+        status:
+          type: integer
+          minimum: 400
+          maximum: 599
+        detail:
+          type: string
+        instance:
+          type: string
+        traceId:
+          type: string
+          format: uuid

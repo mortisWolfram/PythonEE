@@ -16,6 +16,7 @@ function Show-Help {
     Write-Host "  ps                docker compose ps"
     Write-Host "  topics            create/verify Kafka topics"
     Write-Host "  topics-list       list Kafka topics"
+    Write-Host "  contracts         validate JSON Schema/OpenAPI/manifests/topics"
     Write-Host "  migrate           alembic upgrade head"
     Write-Host "  lint              ruff + import-linter"
     Write-Host "  fmt               ruff format/fix"
@@ -52,6 +53,7 @@ switch ($Task) {
         docker compose exec -T kafka /opt/kafka/bin/kafka-topics.sh `
             --bootstrap-server localhost:9092 --list
     }
+    "contracts" { uv run python scripts/check_contracts.py }
     "migrate"   { Push-Location core; try { uv run alembic -c alembic.ini upgrade head } finally { Pop-Location } }
     "lint"      {
         Push-Location core

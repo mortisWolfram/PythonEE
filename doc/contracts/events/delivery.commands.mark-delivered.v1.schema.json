@@ -1,0 +1,13 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://python-ee.local/contracts/events/delivery.commands.mark-delivered.v1.schema.json",
+  "title": "delivery.commands.mark-delivered.v1 payload",
+  "description": "Курьер отмечает доставку. courierId берётся BFF из auth-заголовка.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["deliveryId", "courierId"],
+  "properties": {
+    "deliveryId": { "type": "string", "format": "uuid" },
+    "courierId": { "type": "string", "format": "uuid" }
+  }
+}

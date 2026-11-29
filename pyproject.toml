@@ -57,4 +57,5 @@ markers = [
     "unit: fast unit tests (no Docker)",
     "integration: needs Docker (Postgres/Kafka testcontainers)",
     "e2e: full scenario with Kafka + Postgres testcontainers",
+    "contract: JSON Schema/OpenAPI contract tests",
 ]

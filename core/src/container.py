@@ -11,6 +11,10 @@ from sqlalchemy.ext.asyncio import (
 )
 
 from modules.catalog.application.handlers import CreateProductHandler
+from modules.catalog.application.query_handlers import (
+    GetProductHandler,
+    ListProductsHandler,
+)
 from modules.catalog.infrastructure.unit_of_work import (
     SQLAlchemyProductUnitOfWork,
 )
@@ -60,6 +64,8 @@ class Container:
         producer: KafkaProducer,
         outbox_relay: OutboxRelay,
         consumers: list[KafkaConsumer],
+        list_products: ListProductsHandler,
+        get_product: GetProductHandler,
     ) -> None:
         self._settings = settings
         self._engine = engine
@@ -67,6 +73,8 @@ class Container:
         self._producer = producer
         self._outbox_relay = outbox_relay
         self._consumers = consumers
+        self._list_products = list_products
+        self._get_product = get_product
         self._stop_event = asyncio.Event()
         self._tasks: list[asyncio.Task[None]] = []
         self._started = False
@@ -78,6 +86,14 @@ class Container:
     @property
     def consumers(self) -> list[KafkaConsumer]:
         return self._consumers
+
+    @property
+    def list_products(self) -> ListProductsHandler:
+        return self._list_products
+
+    @property
+    def get_product(self) -> GetProductHandler:
+        return self._get_product
 
     async def start(self) -> None:
         if self._started:
@@ -151,6 +167,8 @@ def build_container(
     create_order_handler = CreateOrderHandler(order_uow_factory)
     ship_order_handler = ShipOrderHandler(order_uow_factory)
     create_product_handler = CreateProductHandler(catalog_uow_factory)
+    list_products_handler = ListProductsHandler(catalog_uow_factory)
+    get_product_handler = GetProductHandler(catalog_uow_factory)
 
     consumers: list[KafkaConsumer] = [
         build_orders_create_consumer(
@@ -198,4 +216,6 @@ def build_container(
         producer=producer,
         outbox_relay=relay,
         consumers=consumers,
+        list_products=list_products_handler,
+        get_product=get_product_handler,
     )

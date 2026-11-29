@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://python-ee.local/contracts/events/orders.events.order-status-changed.v1.schema.json",
+  "title": "orders.events.order-status-changed.v1 payload",
+  "description": "Единый поток переходов статуса после создания заказа. Используется realtime и read-моделями.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["orderId", "fromStatus", "toStatus", "changedAt", "version"],
+  "properties": {
+    "orderId": { "type": "string", "format": "uuid" },
+    "fromStatus": { "$ref": "common.schema.json#/$defs/OrderStatus" },
+    "toStatus": { "$ref": "common.schema.json#/$defs/OrderStatus" },
+    "changedAt": { "type": "string", "format": "date-time" },
+    "changedBy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["role"],
+      "properties": {
+        "role": {
+          "type": "string",
+          "enum": ["customer", "seller", "courier", "system"]
+        },
+        "id": { "type": "string", "format": "uuid" }
+      }
+    },
+    "reason": {
+      "type": "string",
+      "maxLength": 64,
+      "examples": ["seller_shipped", "delivery_completed"]
+    },
+    "version": { "type": "integer", "minimum": 1 }
+  }
+}

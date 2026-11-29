@@ -1,0 +1,32 @@
+name: courier
+version: 0.1.0
+role: courier
+
+capabilities:
+  - delivery.delivery.read.own
+  - delivery.delivery.complete.own
+
+kafka:
+  produces:
+    - topic: delivery.commands.mark-delivered.v1
+      type: delivery.commands.mark-delivered
+  subscribes:
+    - topic: delivery.events.delivery-assigned.v1
+      type: delivery.events.delivery-assigned
+      group: courier-bff.realtime.local
+  replies: []
+
+read_models:
+  - id: courier_deliveries
+    method: GET
+    path: /courier/deliveries
+    source: GET /api/v1/deliveries?courierId={userId}
+  - id: courier_delivery_by_id
+    method: GET
+    path: /courier/deliveries/{deliveryId}
+    source: GET /api/v1/deliveries/{deliveryId}
+
+ui:
+  theme: courier
+  modules: [deliveries]
+  routes: [/deliveries]

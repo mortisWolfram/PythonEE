@@ -9,7 +9,9 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
 from container import Container, build_container
+from modules.catalog.presentation.http import router as catalog_router
 from shared.config.settings import get_settings
+from shared.http.errors import install_error_handlers
 
 log = structlog.get_logger(__name__)
 
@@ -28,6 +30,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
 
 app = FastAPI(title="PythonEE Core", version="0.1.0", lifespan=lifespan)
+install_error_handlers(app)
+app.include_router(catalog_router)
 
 
 @app.get("/health")

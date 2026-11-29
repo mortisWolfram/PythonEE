@@ -1,5 +1,5 @@
-.PHONY: help up down logs ps sync migrate topics topics-list test test-unit \
-        test-integration test-e2e test-bff lint fmt typecheck check clean
+.PHONY: help up down logs ps sync migrate topics topics-list contracts test \
+        test-unit test-integration test-e2e test-bff lint fmt typecheck check clean
 
 COMPOSE = docker compose
 CORE    = cd core &&
@@ -11,6 +11,7 @@ help:
 	@echo "migrate           alembic upgrade head"
 	@echo "topics            create/verify Kafka topics"
 	@echo "topics-list       list Kafka topics"
+	@echo "contracts         validate JSON Schema/OpenAPI/manifests/topics"
 	@echo "test              run all tests"
 	@echo "test-unit         core unit tests"
 	@echo "test-integration  core integration tests"
@@ -44,6 +45,9 @@ topics:
 topics-list:
 	$(COMPOSE) exec -T kafka /opt/kafka/bin/kafka-topics.sh \
 		--bootstrap-server localhost:9092 --list
+
+contracts:
+	uv run python scripts/check_contracts.py
 
 test:
 	uv run pytest

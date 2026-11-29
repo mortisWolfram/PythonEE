@@ -1,0 +1,13 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://python-ee.local/contracts/events/orders.commands.ship.v1.schema.json",
+  "title": "orders.commands.ship.v1 payload",
+  "description": "Продавец отгружает свои позиции в заказе.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["orderId", "sellerId"],
+  "properties": {
+    "orderId": { "type": "string", "format": "uuid" },
+    "sellerId": { "type": "string", "format": "uuid" }
+  }
+}

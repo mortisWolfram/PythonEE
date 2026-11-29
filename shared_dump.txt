@@ -1,0 +1,526 @@
+﻿
+===== core\src\shared\domain\event.py =====
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime
+
+
+@dataclass(frozen=True)
+class DomainEvent:
+    """Immutable fact describing something that happened in the domain.
+
+    Concrete events subclass this and add payload fields:
+
+        @dataclass(frozen=True)
+        class OrderPlaced(DomainEvent):
+            order_id: OrderId
+            customer_id: CustomerId
+            total: Money
+    """
+
+    event_type: str
+    occurred_at: datetime
+
+===== core\src\shared\domain\entity.py =====
+from __future__ import annotations
+
+
+class Entity[TId]:
+    """Base class for entities identified by a typed ID.
+
+    Subclasses MUST set ``self.id`` in their ``__init__``.
+    Equality and hashing are based solely on ``(type, id)``.
+    """
+
+    id: TId
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, Entity):
+            return NotImplemented
+        if self.__class__ is not other.__class__:
+            return False
+        return bool(self.id == other.id)
+
+    def __hash__(self) -> int:
+        return hash((self.__class__, self.id))
+
+===== core\src\shared\domain\aggregate_root.py =====
+from __future__ import annotations
+
+from shared.domain.entity import Entity
+from shared.domain.event import DomainEvent
+
+
+class AggregateRoot[TId](Entity[TId]):
+    """Consistency boundary that records domain events.
+
+    Subclasses call ``self._record(event)`` inside their behavior methods,
+    and the application layer pulls events via ``pull_events()`` to publish
+    them (usually by writing to the outbox within the same transaction).
+    """
+
+    def __init__(self) -> None:
+        self._events: list[DomainEvent] = []
+
+    def _record(self, event: DomainEvent) -> None:
+        self._events.append(event)
+
+    def pull_events(self) -> list[DomainEvent]:
+        """Return recorded events and clear the buffer."""
+        events = self._events
+        self._events = []
+        return events
+
+===== core\src\shared\domain\value_object.py =====
+class ValueObject:
+    """Marker base for immutable, equality-by-value types.
+
+    Concrete value objects should be ``@dataclass(frozen=True)``.
+    """
+
+===== core\src\shared\domain\exceptions.py =====
+class DomainError(Exception):
+    """Base class for domain rule violations.
+
+    Application layer maps these to ``shared.application.errors``
+    and/or to DLQ payloads where appropriate.
+    """
+
+===== core\src\shared\domain\repository.py =====
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from typing import Any
+
+from shared.domain.aggregate_root import AggregateRoot
+
+
+class Repository[TAggregate: AggregateRoot[Any], TId](ABC):
+    """Port for aggregate persistence. Concrete impls live in infrastructure/."""
+
+    @abstractmethod
+    async def add(self, aggregate: TAggregate) -> None: ...
+
+    @abstractmethod
+    async def get(self, id: TId) -> TAggregate | None: ...
+
+===== core\src\shared\kafka\__init__.py =====
+from shared.kafka.consumer import KafkaConsumer, MessageHandler
+from shared.kafka.envelope import EventEnvelope
+from shared.kafka.errors import KafkaError, SerializationError
+from shared.kafka.producer import KafkaProducer
+from shared.kafka.serializer import JsonSerializer, Serializer
+from shared.kafka.topics import dlq_topic
+
+__all__ = [
+    "EventEnvelope",
+    "JsonSerializer",
+    "KafkaConsumer",
+    "KafkaError",
+    "KafkaProducer",
+    "MessageHandler",
+    "SerializationError",
+    "Serializer",
+    "dlq_topic",
+]
+
+===== core\src\shared\kafka\consumer.py =====
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Awaitable, Callable
+from typing import Any, Protocol
+
+import structlog
+
+from shared.idempotency.store import IdempotencyStore
+from shared.kafka.envelope import EventEnvelope
+from shared.kafka.serializer import Serializer
+from shared.kafka.topics import dlq_topic
+
+log = structlog.get_logger(__name__)
+
+MessageHandler = Callable[[EventEnvelope], Awaitable[None]]
+
+
+class _AsyncConsumer(Protocol):
+    async def start(self) -> None: ...
+    async def stop(self) -> None: ...
+    async def getone(self) -> Any: ...
+    async def commit(self) -> None: ...
+
+
+class _DlqPublisher(Protocol):
+    async def send_raw(
+        self,
+        topic: str,
+        key: str,
+        value: bytes,
+        headers: dict[str, str] | None = None,
+    ) -> None: ...
+
+
+class KafkaConsumer:
+    """Async consumer with manual commit, idempotency, and best-effort DLQ.
+
+    Failure policy per docs/architecture.md В§5.5:
+      - handler / deserialization failure в†’ forward raw bytes to
+        ``{topic}.dlq.v1`` (if a DLQ publisher is wired), commit offset;
+      - idempotency-store failure (e.g. DB down) в†’ do NOT commit, let the
+        message be redelivered;
+      - duplicate ``messageId`` в†’ skip handler, commit offset.
+
+    Known limitation: ``mark_processed`` runs *after* the handler, outside
+    the handler's DB transaction.  A crash between handler-commit and
+    ``mark_processed`` can re-run the handler on redelivery.  Mitigation
+    planned for a later iteration: move the idempotency write into the
+    UoW alongside the aggregate write.
+    """
+
+    def __init__(
+        self,
+        *,
+        consumer: _AsyncConsumer,
+        serializer: Serializer,
+        idempotency: IdempotencyStore,
+        handler: MessageHandler,
+        dlq_producer: _DlqPublisher | None = None,
+        getone_timeout_s: float = 1.0,
+        error_backoff_s: float = 1.0,
+    ) -> None:
+        self._consumer = consumer
+        self._serializer = serializer
+        self._idempotency = idempotency
+        self._handler = handler
+        self._dlq_producer = dlq_producer
+        self._getone_timeout_s = getone_timeout_s
+        self._error_backoff_s = error_backoff_s
+        self._stopped = False
+
+    async def start(self) -> None:
+        await self._consumer.start()
+        log.info("kafka_consumer_started")
+
+    async def stop(self) -> None:
+        self._stopped = True
+
+    async def run(self) -> None:
+        await self.start()
+        try:
+            while not self._stopped:
+                try:
+                    msg = await asyncio.wait_for(
+                        self._consumer.getone(), timeout=self._getone_timeout_s
+                    )
+                except TimeoutError:
+                    continue
+                except asyncio.CancelledError:
+                    return
+                except Exception:
+                    if self._stopped:
+                        return
+                    log.exception("kafka_consumer_getone_failed")
+                    continue
+
+                try:
+                    await self._process_one(msg)
+                except Exception:
+                    # Unhandled failure (typically idempotency store down).
+                    # Do not commit; back off and let redelivery retry.
+                    log.exception("kafka_process_one_unhandled")
+                    await asyncio.sleep(self._error_backoff_s)
+        finally:
+            await self._consumer.stop()
+            log.info("kafka_consumer_stopped")
+
+    async def _process_one(self, msg: Any) -> None:
+        topic: str = msg.topic
+        key = (msg.key or b"").decode("utf-8")
+
+        try:
+            envelope = self._serializer.deserialize(msg.value)
+        except Exception as exc:
+            log.warning("kafka_deserialize_failed", topic=topic, key=key, error=str(exc))
+            await self._forward_to_dlq(topic, key, msg.value, str(exc))
+            await self._consumer.commit()
+            return
+
+        already = await self._idempotency.is_processed(envelope.message_id)
+        if already:
+            log.info(
+                "kafka_message_skipped_duplicate",
+                message_id=str(envelope.message_id),
+                type=envelope.type,
+            )
+            await self._consumer.commit()
+            return
+
+        try:
+            await self._handler(envelope)
+        except Exception as exc:
+            log.exception(
+                "kafka_handler_failed",
+                message_id=str(envelope.message_id),
+                type=envelope.type,
+            )
+            await self._forward_to_dlq(topic, key, msg.value, str(exc))
+            await self._consumer.commit()
+            return
+
+        await self._idempotency.mark_processed(envelope.message_id)
+        await self._consumer.commit()
+        log.info(
+            "kafka_message_processed",
+            message_id=str(envelope.message_id),
+            type=envelope.type,
+        )
+
+    async def _forward_to_dlq(
+        self, source_topic: str, key: str, raw_value: bytes, error: str
+    ) -> None:
+        if self._dlq_producer is None:
+            log.warning(
+                "dlq_disabled_message_dropped",
+                source_topic=source_topic,
+                key=key,
+                error=error,
+            )
+            return
+        try:
+            await self._dlq_producer.send_raw(
+                topic=dlq_topic(source_topic),
+                key=key,
+                value=raw_value,
+                headers={"x-error": error[:1000]},
+            )
+        except Exception:
+            log.exception("dlq_publish_failed", source_topic=source_topic)
+
+===== core\src\shared\kafka\producer.py =====
+from __future__ import annotations
+
+from typing import Any, Protocol
+
+import structlog
+
+from shared.config.settings import Settings
+from shared.kafka.envelope import EventEnvelope
+from shared.kafka.serializer import JsonSerializer, Serializer
+
+log = structlog.get_logger(__name__)
+
+
+class _AsyncProducer(Protocol):
+    async def start(self) -> None: ...
+    async def stop(self) -> None: ...
+    async def send_and_wait(self, topic: str, **kwargs: Any) -> Any: ...
+
+
+class KafkaProducer:
+    """Async wrapper around aiokafka's producer.
+
+    Publishes envelopes with ``key = aggregate_id`` (per docs/architecture.md В§5.3).
+    The underlying producer is injected so the class is trivially mockable.
+    """
+
+    def __init__(self, producer: _AsyncProducer, serializer: Serializer) -> None:
+        self._producer = producer
+        self._serializer = serializer
+
+    @classmethod
+    def from_settings(
+        cls, settings: Settings, serializer: Serializer | None = None
+    ) -> KafkaProducer:
+        from aiokafka import AIOKafkaProducer
+
+        underlying = AIOKafkaProducer(bootstrap_servers=settings.kafka_bootstrap_servers)
+        return cls(underlying, serializer or JsonSerializer())
+
+    async def start(self) -> None:
+        await self._producer.start()
+        log.info("kafka_producer_started")
+
+    async def stop(self) -> None:
+        await self._producer.stop()
+        log.info("kafka_producer_stopped")
+
+    async def send(self, topic: str, key: str, envelope: EventEnvelope) -> None:
+        value = self._serializer.serialize(envelope)
+        await self._producer.send_and_wait(topic, value=value, key=key.encode("utf-8"))
+        log.debug(
+            "kafka_message_sent",
+            topic=topic,
+            key=key,
+            message_id=str(envelope.message_id),
+            type=envelope.type,
+        )
+
+    async def send_raw(
+        self,
+        topic: str,
+        key: str,
+        value: bytes,
+        headers: dict[str, str] | None = None,
+    ) -> None:
+        """Send raw bytes вЂ” used for DLQ forwarding where the envelope may not parse."""
+        headers_list = [(k, v.encode("utf-8")) for k, v in (headers or {}).items()]
+        await self._producer.send_and_wait(
+            topic,
+            value=value,
+            key=key.encode("utf-8"),
+            headers=headers_list or None,
+        )
+
+===== core\src\shared\kafka\serializer.py =====
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+
+from shared.kafka.envelope import EventEnvelope
+from shared.kafka.errors import SerializationError
+
+
+class Serializer(ABC):
+    @abstractmethod
+    def serialize(self, envelope: EventEnvelope) -> bytes: ...
+
+    @abstractmethod
+    def deserialize(self, data: bytes) -> EventEnvelope: ...
+
+
+class JsonSerializer(Serializer):
+    """JSON serializer using camelCase aliases and no null fields.
+
+    # TODO: replace with AvroSerializer backed by Schema Registry
+    #       (see docs/adr/0001-kafka-client.md).
+    """
+
+    def serialize(self, envelope: EventEnvelope) -> bytes:
+        return envelope.model_dump_json(by_alias=True, exclude_none=True).encode("utf-8")
+
+    def deserialize(self, data: bytes) -> EventEnvelope:
+        try:
+            return EventEnvelope.model_validate_json(data)
+        except Exception as exc:  # pydantic ValidationError, UnicodeDecodeError, ...
+            raise SerializationError(f"failed to deserialize envelope: {exc}") from exc
+
+===== core\src\shared\kafka\errors.py =====
+class KafkaError(Exception):
+    """Base class for Kafka-layer errors."""
+
+
+class SerializationError(KafkaError):
+    """Envelope (de)serialization failed."""
+
+===== core\src\shared\kafka\topics.py =====
+from __future__ import annotations
+
+
+def dlq_topic(topic: str) -> str:
+    """Per docs/architecture.md В§5.5: ``{topic}.dlq.v1``.
+
+    The suffix is appended literally to the *full* topic name, so a
+    source topic ``orders.commands.create.v1`` maps to
+    ``orders.commands.create.v1.dlq.v1``.  # TODO: revisit naming with arch В§5.1
+    """
+    return f"{topic}.dlq.v1"
+
+===== core\src\shared\kafka\envelope.py =====
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from typing import Any
+from uuid import UUID, uuid4
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+
+class EventEnvelope(BaseModel):
+    """Message envelope per docs/architecture.md В§5.2.
+
+    Wire format is camelCase (via aliases); Python code uses snake_case.
+    Construct with either name thanks to ``populate_by_name=True``.
+    Serialize with ``by_alias=True`` for the Kafka wire format.
+    """
+
+    model_config = ConfigDict(
+        frozen=True,
+        populate_by_name=True,
+        extra="forbid",
+    )
+
+    message_id: UUID = Field(alias="messageId")
+    correlation_id: UUID = Field(alias="correlationId")
+    causation_id: UUID | None = Field(default=None, alias="causationId")
+    type: str
+    version: int = Field(ge=1)
+    timestamp: datetime
+    producer: str
+    tenant_id: str | None = Field(default=None, alias="tenantId")
+    capabilities: list[str] = Field(default_factory=list)
+    payload: dict[str, Any]
+
+    @field_validator("timestamp")
+    @classmethod
+    def _timestamp_must_be_aware(cls, v: datetime) -> datetime:
+        if v.tzinfo is None:
+            raise ValueError("timestamp must be timezone-aware")
+        return v
+
+    @classmethod
+    def new(
+        cls,
+        *,
+        type: str,
+        version: int,
+        producer: str,
+        payload: dict[str, Any],
+        correlation_id: UUID | None = None,
+        causation_id: UUID | None = None,
+        tenant_id: str | None = None,
+        capabilities: list[str] | None = None,
+    ) -> EventEnvelope:
+        """Build a fresh envelope with generated ``messageId``/``timestamp``."""
+        return cls(
+            message_id=uuid4(),
+            correlation_id=correlation_id or uuid4(),
+            causation_id=causation_id,
+            type=type,
+            version=version,
+            timestamp=datetime.now(UTC),
+            producer=producer,
+            tenant_id=tenant_id,
+            capabilities=capabilities or [],
+            payload=payload,
+        )
+
+===== core\src\shared\config\settings.py =====
+from __future__ import annotations
+
+from functools import cache
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    """Runtime configuration, loaded from environment variables (and optional .env)."""
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        case_sensitive=False,
+        extra="ignore",
+    )
+
+    database_url: str
+    kafka_bootstrap_servers: str
+    kafka_group_id: str = "python-ee-core"
+    schema_registry_url: str | None = None
+    log_level: str = "INFO"
+    outbox_poll_interval_ms: int = 500
+
+
+@cache
+def get_settings() -> Settings:
+    return Settings()
