@@ -78,9 +78,10 @@ def _model(
     created_at: datetime,
     tenant_id: str | None = None,
     quantity: int = 1,
+    product_id: UUID | None = None,
 ) -> ProductModel:
     return ProductModel(
-        id=uuid4(),
+        id=product_id or uuid4(),
         seller_id=seller_id,
         tenant_id=tenant_id,
         name=name,
@@ -177,6 +178,92 @@ async def test_list_page_filters_tenant_and_keeps_global_products(
 
     assert total == 2
     assert {p.name.value for p in items} == {"Tenant-1", "Global"}
+
+
+async def test_get_many_returns_existing_products_only(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    seller = uuid4()
+    base = datetime(2026, 1, 1, tzinfo=UTC)
+    first_id, second_id = uuid4(), uuid4()
+    async with session_factory() as session:
+        session.add_all(
+            [
+                _model(
+                    seller_id=seller,
+                    name="First",
+                    created_at=base,
+                    product_id=first_id,
+                ),
+                _model(
+                    seller_id=seller,
+                    name="Second",
+                    created_at=base,
+                    product_id=second_id,
+                ),
+            ]
+        )
+        await session.commit()
+
+    missing_id = uuid4()
+    async with session_factory() as session:
+        repo = SQLAlchemyProductRepository(session)
+        result = await repo.get_many(
+            [ProductId(first_id), ProductId(missing_id), ProductId(second_id)]
+        )
+
+    assert {product.id.value for product in result} == {first_id, second_id}
+
+
+async def test_get_many_filters_tenant_and_keeps_global_products(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    seller = uuid4()
+    base = datetime(2026, 1, 1, tzinfo=UTC)
+    own_id, foreign_id, global_id = uuid4(), uuid4(), uuid4()
+    async with session_factory() as session:
+        session.add_all(
+            [
+                _model(
+                    seller_id=seller,
+                    name="Own",
+                    tenant_id="tenant-1",
+                    created_at=base,
+                    product_id=own_id,
+                ),
+                _model(
+                    seller_id=seller,
+                    name="Foreign",
+                    tenant_id="tenant-2",
+                    created_at=base,
+                    product_id=foreign_id,
+                ),
+                _model(
+                    seller_id=seller,
+                    name="Global",
+                    created_at=base,
+                    product_id=global_id,
+                ),
+            ]
+        )
+        await session.commit()
+
+    async with session_factory() as session:
+        repo = SQLAlchemyProductRepository(session)
+        result = await repo.get_many(
+            [ProductId(own_id), ProductId(foreign_id), ProductId(global_id)],
+            tenant_id="tenant-1",
+        )
+
+    assert {product.id.value for product in result} == {own_id, global_id}
+
+
+async def test_get_many_empty_ids_returns_empty(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    async with session_factory() as session:
+        repo = SQLAlchemyProductRepository(session)
+        assert await repo.get_many([], tenant_id="tenant-1") == []
 
 
 async def test_list_page_search_is_case_insensitive_and_literal(

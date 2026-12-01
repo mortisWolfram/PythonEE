@@ -49,6 +49,7 @@ class _OrderPlacedItemDTO(BaseModel):
 
     product_id: str = Field(alias="productId")
     seller_id: str = Field(alias="sellerId")
+    name: str
     quantity: int
     unit_price: _MoneyDTO = Field(alias="unitPrice")
 
@@ -61,6 +62,9 @@ class _OrderPlacedPayloadDTO(BaseModel):
     items: list[_OrderPlacedItemDTO]
     total_amount: _MoneyDTO = Field(alias="totalAmount")
     placed_at: datetime = Field(alias="placedAt")
+    delivery_address: dict[str, Any] = Field(alias="deliveryAddress")
+    recipient: dict[str, Any]
+    comment: str | None = None
 
 
 class _OrderShippedPayloadDTO(BaseModel):
@@ -81,6 +85,7 @@ def _payload_for(event: DomainEvent) -> dict[str, Any]:
                 _OrderPlacedItemDTO(
                     product_id=str(i.product_id.value),
                     seller_id=str(i.seller_id.value),
+                    name=i.name.value,
                     quantity=i.quantity,
                     unit_price=_MoneyDTO.from_vo(i.unit_price),
                 )
@@ -88,8 +93,11 @@ def _payload_for(event: DomainEvent) -> dict[str, Any]:
             ],
             total_amount=_MoneyDTO.from_vo(event.total_amount),
             placed_at=event.placed_at,
+            delivery_address=event.delivery_address.to_dict(),
+            recipient=event.recipient.to_dict(),
+            comment=event.comment,
         )
-        return dto.model_dump(by_alias=True, mode="json")
+        return dto.model_dump(by_alias=True, mode="json", exclude_none=True)
 
     if isinstance(event, OrderShipped):
         dto2 = _OrderShippedPayloadDTO(

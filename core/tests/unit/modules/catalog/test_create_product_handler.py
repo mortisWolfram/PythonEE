@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
 from types import TracebackType
 from typing import Self
 from uuid import UUID, uuid4
@@ -34,6 +35,19 @@ class _FakeProductRepository(ProductRepository):
         if product is None:
             raise LookupError(str(id.value))
         return product
+
+    async def get_many(
+        self,
+        ids: Sequence[ProductId],
+        tenant_id: str | None = None,
+    ) -> list[Product]:
+        wanted = {product_id.value for product_id in ids}
+        return [
+            product
+            for product in self._s.products.values()
+            if product.id.value in wanted
+            and (tenant_id is None or product.tenant_id in (None, tenant_id))
+        ]
 
     async def list_page(
         self,

@@ -15,6 +15,22 @@ class InvalidOrderItemError(OrderError):
     """Item violates quantity/price invariants."""
 
 
+class InvalidProductNameError(OrderError):
+    """Product name snapshot violates length/emptiness invariants."""
+
+
+class InvalidDeliveryAddressError(OrderError):
+    """Delivery address violates the contract."""
+
+
+class InvalidRecipientError(OrderError):
+    """Recipient name/phone violates the contract."""
+
+
+class InvalidOrderCommentError(OrderError):
+    """Order comment is too long."""
+
+
 class CannotShipOrderError(OrderError):
     """Requested ship transition is not allowed from the current state."""
 

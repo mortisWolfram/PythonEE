@@ -18,10 +18,13 @@ from modules.orders.domain.exceptions import (
 from modules.orders.domain.repository import OrderRepository
 from modules.orders.domain.value_objects import (
     CustomerId,
+    DeliveryAddress,
     Money,
     OrderId,
     OrderStatus,
     ProductId,
+    ProductName,
+    Recipient,
     SellerId,
 )
 from shared.outbox.model import OutboxMessage
@@ -118,15 +121,25 @@ def _seed_order(
 ) -> Order:
     seller = seller_id or SellerId(uuid4())
     order = Order.create(
+        order_id=OrderId.generate(),
         customer_id=CustomerId(uuid4()),
         items=[
             OrderItem(
                 product_id=ProductId(uuid4()),
                 seller_id=seller,
+                name=ProductName("Widget"),
                 quantity=1,
                 unit_price=Money.of("100.00"),
             )
         ],
+        delivery_address=DeliveryAddress(
+            country="RU",
+            city="Москва",
+            street="Тверская",
+            building="1",
+            postal_code="101000",
+        ),
+        recipient=Recipient(name="Иван Иванов", phone="+79990000000"),
     )
     order.pull_events()  # discard OrderPlaced from the seed
     storage.orders[order.id.value] = order

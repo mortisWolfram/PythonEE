@@ -1,6 +1,12 @@
+from __future__ import annotations
+
+import json
 from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
 from uuid import UUID, uuid4
 
+import jsonschema
 import pytest
 
 from modules.orders.application.outbox import (
@@ -17,11 +23,31 @@ from modules.orders.domain.events import (
 )
 from modules.orders.domain.value_objects import (
     CustomerId,
+    DeliveryAddress,
     Money,
     OrderId,
     ProductId,
+    ProductName,
+    Recipient,
     SellerId,
 )
+
+EVENTS_DIR = Path(__file__).resolve().parents[5] / "doc" / "contracts" / "events"
+
+
+def _address() -> DeliveryAddress:
+    return DeliveryAddress(
+        country="RU",
+        city="Москва",
+        street="Тверская",
+        building="1",
+        apartment="10",
+        postal_code="101000",
+    )
+
+
+def _recipient() -> Recipient:
+    return Recipient(name="Иван Иванов", phone="+79990000000")
 
 
 def _order_placed_event() -> OrderPlaced:
@@ -34,12 +60,16 @@ def _order_placed_event() -> OrderPlaced:
             OrderPlacedItem(
                 product_id=ProductId(uuid4()),
                 seller_id=SellerId(uuid4()),
+                name=ProductName("Widget"),
                 quantity=2,
                 unit_price=Money.of("100.00"),
             ),
         ),
         total_amount=Money.of("200.00"),
         placed_at=datetime.now(UTC),
+        delivery_address=_address(),
+        recipient=_recipient(),
+        comment="Позвонить за час",
     )
 
 
@@ -96,12 +126,71 @@ def test_to_outbox_order_placed() -> None:
     assert body["orderId"] == str(event.order_id.value)
     assert body["customerId"] == str(event.customer_id.value)
     assert body["totalAmount"] == {"amount": "200.00", "currency": "RUB"}
+    assert body["deliveryAddress"] == _address().to_dict()
+    assert body["recipient"] == _recipient().to_dict()
+    assert body["comment"] == "Позвонить за час"
     assert len(body["items"]) == 1
     item = body["items"][0]
+    assert item["name"] == "Widget"
     assert item["quantity"] == 2
     assert item["unitPrice"] == {"amount": "100.00", "currency": "RUB"}
     assert "productId" in item
     assert "sellerId" in item
+
+
+def test_order_placed_payload_matches_contract() -> None:
+    event = _order_placed_event()
+    msg = to_outbox(
+        event,
+        aggregate_id=str(event.order_id.value),
+        correlation_id=uuid4(),
+        causation_id=uuid4(),
+        tenant_id=None,
+    )
+
+    schema: dict[str, Any] = json.loads(
+        (EVENTS_DIR / "orders.events.order-placed.v1.schema.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    common: dict[str, Any] = json.loads(
+        (EVENTS_DIR / "common.schema.json").read_text(encoding="utf-8")
+    )
+
+    from referencing import Registry, Resource
+
+    registry = Registry().with_resource(
+        "https://python-ee.local/contracts/events/common.schema.json",
+        Resource.from_contents(common),
+    )
+    validator = jsonschema.Draft202012Validator(schema, registry=registry)
+    validator.validate(msg.payload["payload"])
+
+
+def test_optional_comment_is_omitted_when_absent() -> None:
+    event = _order_placed_event()
+    event = OrderPlaced(
+        event_type=event.event_type,
+        occurred_at=event.occurred_at,
+        order_id=event.order_id,
+        customer_id=event.customer_id,
+        items=event.items,
+        total_amount=event.total_amount,
+        placed_at=event.placed_at,
+        delivery_address=event.delivery_address,
+        recipient=event.recipient,
+        comment=None,
+    )
+
+    msg = to_outbox(
+        event,
+        aggregate_id=str(event.order_id.value),
+        correlation_id=uuid4(),
+        causation_id=uuid4(),
+        tenant_id=None,
+    )
+
+    assert "comment" not in msg.payload["payload"]
 
 
 def test_to_outbox_order_shipped() -> None:
@@ -125,11 +214,6 @@ def test_to_outbox_order_shipped() -> None:
 
 
 def test_to_outbox_unknown_event_raises() -> None:
-    # Build a DomainEvent subclass that has no topic mapping.
-    class _Unknown:
-        event_type = "orders.events.unknown"
-        occurred_at = datetime.now(UTC)
-
     from shared.domain.event import DomainEvent
 
     unknown = DomainEvent(

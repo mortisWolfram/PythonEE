@@ -5,9 +5,12 @@ from datetime import datetime
 
 from modules.orders.domain.value_objects import (
     CustomerId,
+    DeliveryAddress,
     Money,
     OrderId,
     ProductId,
+    ProductName,
+    Recipient,
     SellerId,
 )
 from shared.domain.event import DomainEvent
@@ -23,6 +26,7 @@ class OrderPlacedItem:
 
     product_id: ProductId
     seller_id: SellerId
+    name: ProductName
     quantity: int
     unit_price: Money
 
@@ -34,6 +38,9 @@ class OrderPlaced(DomainEvent):
     items: tuple[OrderPlacedItem, ...]
     total_amount: Money
     placed_at: datetime
+    delivery_address: DeliveryAddress
+    recipient: Recipient
+    comment: str | None = None
 
 
 @dataclass(frozen=True)

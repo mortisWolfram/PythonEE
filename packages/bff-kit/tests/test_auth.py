@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import pytest
 from fastapi import Depends
 from fastapi.testclient import TestClient
 
@@ -69,3 +70,74 @@ def test_capability_guard() -> None:
 
     assert response.status_code == 200
     assert response.json()["user"] == "00000000-0000-4000-8000-000000000001"
+
+
+def _tenant_app():
+    app = create_app(manifest=_manifest())
+
+    @app.get("/tenant")
+    async def tenant(identity: Identity = Depends(get_identity)) -> dict[str, str | None]:
+        return {"tenant": identity.tenant_id}
+
+    return app
+
+
+@pytest.mark.parametrize(
+    ("header", "expected"),
+    [
+        ("", None),
+        ("   ", None),
+        (" tenant-1 ", "tenant-1"),
+        (None, None),
+    ],
+)
+def test_identity_normalizes_tenant_header(
+    header: str | None, expected: str | None
+) -> None:
+    headers = {
+        "X-User-Id": "00000000-0000-4000-8000-000000000001",
+        "X-User-Role": "customer",
+    }
+    if header is not None:
+        headers["X-Tenant-Id"] = header
+
+    with TestClient(_tenant_app()) as client:
+        response = client.get("/tenant", headers=headers)
+
+    assert response.status_code == 200
+    assert response.json()["tenant"] == expected
+
+
+def test_identity_rejects_invalid_user_id() -> None:
+    app = create_app(manifest=_manifest())
+
+    @app.get("/whoami")
+    async def whoami(identity: Identity = Depends(get_identity)) -> dict[str, str]:
+        return {"role": identity.role}
+
+    with TestClient(app) as client:
+        response = client.get(
+            "/whoami",
+            headers={"X-User-Id": "not-a-uuid", "X-User-Role": "customer"},
+        )
+
+    assert response.status_code == 401
+
+
+def test_identity_rejects_unknown_role() -> None:
+    app = create_app(manifest=_manifest())
+
+    @app.get("/whoami")
+    async def whoami(identity: Identity = Depends(get_identity)) -> dict[str, str]:
+        return {"role": identity.role}
+
+    with TestClient(app) as client:
+        response = client.get(
+            "/whoami",
+            headers={
+                "X-User-Id": "00000000-0000-4000-8000-000000000001",
+                "X-User-Role": "admin",
+            },
+        )
+
+    assert response.status_code == 401

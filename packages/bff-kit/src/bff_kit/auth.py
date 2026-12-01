@@ -53,7 +53,8 @@ async def get_identity(
             detail=f"role {x_user_role!r} is not allowed for {manifest.name} BFF",
         )
 
-    return Identity(user_id=user_id, role=x_user_role, tenant_id=x_tenant_id)
+    tenant_id = (x_tenant_id or "").strip() or None
+    return Identity(user_id=user_id, role=x_user_role, tenant_id=tenant_id)
 
 
 def require_capability(

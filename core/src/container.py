@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import (
 from modules.catalog.application.handlers import CreateProductHandler
 from modules.catalog.application.query_handlers import (
     GetProductHandler,
+    GetProductsByIdsHandler,
     ListProductsHandler,
 )
 from modules.catalog.infrastructure.unit_of_work import (
@@ -30,6 +31,7 @@ from modules.orders.application.handlers import (
     CreateOrderHandler,
     ShipOrderHandler,
 )
+from modules.orders.infrastructure.catalog_adapter import CatalogProductAdapter
 from modules.orders.infrastructure.unit_of_work import (
     SQLAlchemyOrderUnitOfWork,
 )
@@ -164,7 +166,10 @@ def build_container(
         session_factory
     )
 
-    create_order_handler = CreateOrderHandler(order_uow_factory)
+    create_order_handler = CreateOrderHandler(
+        order_uow_factory,
+        CatalogProductAdapter(GetProductsByIdsHandler(catalog_uow_factory)),
+    )
     ship_order_handler = ShipOrderHandler(order_uow_factory)
     create_product_handler = CreateProductHandler(catalog_uow_factory)
     list_products_handler = ListProductsHandler(catalog_uow_factory)

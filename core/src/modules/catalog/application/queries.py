@@ -27,6 +27,18 @@ class GetProduct(Query):
 
 
 @dataclass(frozen=True)
+class GetProductsByIds(Query):
+    """Read-side request: bulk lookup used by checkout pre-validation.
+
+    Missing ids are simply absent from the result; the caller decides whether
+    that is an error.
+    """
+
+    product_ids: tuple[UUID, ...]
+    tenant_id: str | None = None
+
+
+@dataclass(frozen=True)
 class ProductPage:
     """Application read model: one page of products plus the total count."""
 

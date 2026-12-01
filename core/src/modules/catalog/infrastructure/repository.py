@@ -1,6 +1,8 @@
 from __future__ import annotations
 
-from sqlalchemy import func, or_, select
+from collections.abc import Sequence
+
+from sqlalchemy import ColumnElement, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from modules.catalog.domain.entities import Product
@@ -33,6 +35,30 @@ class SQLAlchemyProductRepository(ProductRepository):
         if product is None:
             raise ProductNotFoundError(str(id.value))
         return product
+
+    async def get_many(
+        self,
+        ids: Sequence[ProductId],
+        tenant_id: str | None = None,
+    ) -> list[Product]:
+        if not ids:
+            return []
+
+        filters: list[ColumnElement[bool]] = [
+            ProductModel.id.in_([product_id.value for product_id in ids])
+        ]
+        if tenant_id is not None:
+            # Tenant-scoped products plus products without a tenant (global).
+            filters.append(
+                or_(
+                    ProductModel.tenant_id == tenant_id,
+                    ProductModel.tenant_id.is_(None),
+                )
+            )
+
+        stmt = select(ProductModel).where(*filters)
+        rows = (await self._session.execute(stmt)).scalars().all()
+        return [_to_domain(row) for row in rows]
 
     async def list_page(
         self,

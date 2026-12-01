@@ -2,7 +2,12 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from modules.catalog.application.queries import GetProduct, ListProducts, ProductPage
+from modules.catalog.application.queries import (
+    GetProduct,
+    GetProductsByIds,
+    ListProducts,
+    ProductPage,
+)
 from modules.catalog.application.unit_of_work import ProductUnitOfWork
 from modules.catalog.domain.entities import Product
 from modules.catalog.domain.exceptions import ProductNotFoundError
@@ -49,3 +54,15 @@ class GetProductHandler(QueryHandler[GetProduct, Product]):
             # Do not leak the existence of another tenant's product.
             raise ProductNotFoundError(str(query.product_id))
         return product
+
+
+class GetProductsByIdsHandler(QueryHandler[GetProductsByIds, list[Product]]):
+    def __init__(self, uow_factory: Callable[[], ProductUnitOfWork]) -> None:
+        self._uow_factory = uow_factory
+
+    async def handle(self, query: GetProductsByIds) -> list[Product]:
+        async with self._uow_factory() as uow:
+            return await uow.products.get_many(
+                [ProductId(product_id) for product_id in query.product_ids],
+                query.tenant_id,
+            )

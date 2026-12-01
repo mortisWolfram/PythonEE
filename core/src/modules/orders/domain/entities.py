@@ -12,29 +12,36 @@ from modules.orders.domain.exceptions import (
     AccessDeniedError,
     CannotShipOrderError,
     EmptyOrderError,
+    InvalidOrderCommentError,
     InvalidOrderItemError,
 )
 from modules.orders.domain.value_objects import (
     CustomerId,
+    DeliveryAddress,
     Money,
     OrderId,
     OrderStatus,
     ProductId,
+    ProductName,
+    Recipient,
     SellerId,
 )
 from shared.domain.aggregate_root import AggregateRoot
+
+MAX_COMMENT_LENGTH = 1000
 
 
 @dataclass(eq=False)
 class OrderItem:
     """Line inside the Order aggregate.
 
-    Not an entity with its own lifecycle — its identity is (order_id, product_id)
+    Not an entity with its own lifecycle - its identity is (order_id, product_id)
     and it lives only inside the aggregate boundary (see ADR-0002).
     """
 
     product_id: ProductId
     seller_id: SellerId
+    name: ProductName
     quantity: int
     unit_price: Money
     shipped: bool = False
@@ -56,6 +63,9 @@ class Order(AggregateRoot[OrderId]):
     Shipping is per-seller: each ``ship(seller_id)`` call marks only items
     belonging to that seller. ``status`` becomes ``SHIPPED`` only when every
     item is shipped; otherwise ``PARTIALLY_SHIPPED``.
+
+    Delivery address and recipient are snapshots taken at checkout: later
+    catalog/address-book changes never mutate an existing order.
     """
 
     def __init__(
@@ -66,6 +76,9 @@ class Order(AggregateRoot[OrderId]):
         items: list[OrderItem],
         status: OrderStatus,
         created_at: datetime,
+        delivery_address: DeliveryAddress,
+        recipient: Recipient,
+        comment: str | None = None,
         shipped_at: datetime | None = None,
         tenant_id: str | None = None,
     ) -> None:
@@ -75,6 +88,9 @@ class Order(AggregateRoot[OrderId]):
         self.items = items
         self.status = status
         self.created_at = created_at
+        self.delivery_address = delivery_address
+        self.recipient = recipient
+        self.comment = comment
         self.shipped_at = shipped_at
         self.tenant_id = tenant_id
 
@@ -82,20 +98,31 @@ class Order(AggregateRoot[OrderId]):
     def create(
         cls,
         *,
+        order_id: OrderId,
         customer_id: CustomerId,
         items: list[OrderItem],
+        delivery_address: DeliveryAddress,
+        recipient: Recipient,
+        comment: str | None = None,
         tenant_id: str | None = None,
     ) -> Order:
         if not items:
             raise EmptyOrderError("order must contain at least one item")
+        if comment is not None and len(comment) > MAX_COMMENT_LENGTH:
+            raise InvalidOrderCommentError(
+                f"comment must be at most {MAX_COMMENT_LENGTH} characters"
+            )
 
         now = datetime.now(UTC)
         order = cls(
-            id=OrderId.generate(),
+            id=order_id,
             customer_id=customer_id,
             items=items,
             status=OrderStatus.CREATED,
             created_at=now,
+            delivery_address=delivery_address,
+            recipient=recipient,
+            comment=comment,
             tenant_id=tenant_id,
         )
         order._record(
@@ -108,6 +135,7 @@ class Order(AggregateRoot[OrderId]):
                     OrderPlacedItem(
                         product_id=i.product_id,
                         seller_id=i.seller_id,
+                        name=i.name,
                         quantity=i.quantity,
                         unit_price=i.unit_price,
                     )
@@ -115,6 +143,9 @@ class Order(AggregateRoot[OrderId]):
                 ),
                 total_amount=order.total_amount(),
                 placed_at=now,
+                delivery_address=delivery_address,
+                recipient=recipient,
+                comment=comment,
             )
         )
         return order

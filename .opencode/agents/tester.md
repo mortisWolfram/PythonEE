@@ -1,6 +1,6 @@
 ---
 description: "Тестировщик: пишет тесты, проверяет граничные случаи, сообщает о багах"
-model: "opencode/deepseek-v4.1-flash-free"
+model: "opencode/mimo-v2.6-flash-free"
 mode: "primary"
 temperature: 0.05
 ---
