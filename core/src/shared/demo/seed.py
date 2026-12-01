@@ -152,20 +152,20 @@ async def seed(
 
     created_products: list[str] = []
     async with SQLAlchemyProductUnitOfWork(session_factory) as uow:
-        for demo in DEMO_PRODUCTS:
-            existing_product = await uow.products.get(ProductId(demo.id))
+        for product_demo  in DEMO_PRODUCTS:
+            existing_product = await uow.products.get(ProductId(product_demo .id))
             if existing_product is not None:
                 continue
             await uow.products.add(
                 Product(
-                    id=ProductId(demo.id),
+                    id=ProductId(product_demo .id),
                     seller_id=SellerId(SELLER_ID),
-                    name=ProductName(demo.name),
-                    price=Money.of(demo.price),
-                    quantity=demo.quantity,
+                    name=ProductName(product_demo .name),
+                    price=Money.of(product_demo .price),
+                    quantity=product_demo .quantity,
                 )
             )
-            created_products.append(demo.name)
+            created_products.append(product_demo .name)
         await uow.commit()
 
     return SeedReport(
