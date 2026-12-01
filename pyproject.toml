@@ -15,6 +15,7 @@ dev = [
     "pytest-asyncio>=0.24",
     "pre-commit>=4.0",
     "testcontainers>=4.8",
+    "jsonschema>=4.23",
 ]
 
 [tool.uv.workspace]
@@ -27,15 +28,34 @@ target-version = "py312"
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
 
+[tool.ruff.lint.isort]
+known-first-party = ["bff_kit", "customer_bff", "seller_bff", "courier_bff"]
+
+[tool.ruff.lint.per-file-ignores]
+"**/tests/**" = ["B008"]
+
 [tool.mypy]
 python_version = "3.12"
 strict = true
 warn_unreachable = true
+plugins = ["pydantic.mypy"]
+
+[[tool.mypy.overrides]]
+module = ["aiokafka", "aiokafka.*", "yaml"]
+ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 testpaths = [
     "core/tests",
     "packages/bff-kit/tests",
     "clients/customer-bff/tests",
+    "clients/seller-bff/tests",
+    "clients/courier-bff/tests",
 ]
 asyncio_mode = "auto"
+markers = [
+    "unit: fast unit tests (no Docker)",
+    "integration: needs Docker (Postgres/Kafka testcontainers)",
+    "e2e: full scenario with Kafka + Postgres testcontainers",
+    "contract: JSON Schema/OpenAPI contract tests",
+]

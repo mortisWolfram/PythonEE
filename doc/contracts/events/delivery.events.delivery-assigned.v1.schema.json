@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://python-ee.local/contracts/events/delivery.events.delivery-assigned.v1.schema.json",
+  "title": "delivery.events.delivery-assigned.v1 payload",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["deliveryId", "orderId", "courierId", "assignedAt"],
+  "properties": {
+    "deliveryId": { "type": "string", "format": "uuid" },
+    "orderId": { "type": "string", "format": "uuid" },
+    "courierId": { "type": "string", "format": "uuid" },
+    "assignedAt": { "type": "string", "format": "date-time" }
+  }
+}

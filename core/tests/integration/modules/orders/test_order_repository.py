@@ -9,10 +9,13 @@ from modules.orders.domain.entities import Order, OrderItem
 from modules.orders.domain.exceptions import OrderNotFoundError
 from modules.orders.domain.value_objects import (
     CustomerId,
+    DeliveryAddress,
     Money,
     OrderId,
     OrderStatus,
     ProductId,
+    ProductName,
+    Recipient,
     SellerId,
 )
 from modules.orders.infrastructure.repository import SQLAlchemyOrderRepository
@@ -20,11 +23,23 @@ from modules.orders.infrastructure.repository import SQLAlchemyOrderRepository
 pytestmark = pytest.mark.integration
 
 
+def _address() -> DeliveryAddress:
+    return DeliveryAddress(
+        country="RU",
+        city="Москва",
+        street="Тверская",
+        building="1",
+        apartment="10",
+        postal_code="101000",
+    )
+
+
 def _order(*, two_sellers: bool = False) -> Order:
     items = [
         OrderItem(
             product_id=ProductId(uuid4()),
             seller_id=SellerId(uuid4()),
+            name=ProductName("Widget"),
             quantity=2,
             unit_price=Money.of("100.00"),
         ),
@@ -34,13 +49,18 @@ def _order(*, two_sellers: bool = False) -> Order:
             OrderItem(
                 product_id=ProductId(uuid4()),
                 seller_id=SellerId(uuid4()),
+                name=ProductName("Gadget"),
                 quantity=1,
                 unit_price=Money.of("50.00"),
             )
         )
     return Order.create(
+        order_id=OrderId.generate(),
         customer_id=CustomerId(uuid4()),
         items=items,
+        delivery_address=_address(),
+        recipient=Recipient(name="Иван Иванов", phone="+79990000000"),
+        comment="Позвонить за час",
         tenant_id="tenant-42",
     )
 
@@ -66,8 +86,15 @@ async def test_add_then_get_roundtrip(
     assert loaded.tenant_id == "tenant-42"
     assert loaded.status is OrderStatus.CREATED
     assert loaded.shipped_at is None
+    assert loaded.delivery_address == order.delivery_address
+    assert loaded.recipient == order.recipient
+    assert loaded.comment == "Позвонить за час"
     assert len(loaded.items) == 2
     assert {i.product_id for i in loaded.items} == {i.product_id for i in order.items}
+    assert {i.name for i in loaded.items} == {
+        ProductName("Widget"),
+        ProductName("Gadget"),
+    }
     assert all(i.shipped is False for i in loaded.items)
     assert loaded.total_amount() == order.total_amount()
 
@@ -115,3 +142,5 @@ async def test_update_after_ship(
     assert reloaded.status is OrderStatus.SHIPPED
     assert reloaded.shipped_at is not None
     assert all(i.shipped is True for i in reloaded.items)
+    assert reloaded.delivery_address == order.delivery_address
+    assert reloaded.recipient == order.recipient

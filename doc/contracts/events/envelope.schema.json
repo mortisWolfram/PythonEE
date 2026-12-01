@@ -1,0 +1,68 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://python-ee.local/contracts/events/envelope.schema.json",
+  "title": "EventEnvelope",
+  "description": "Общий конверт Kafka-сообщения. Wire-формат: camelCase, null-поля не сериализуются.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "messageId",
+    "correlationId",
+    "type",
+    "version",
+    "timestamp",
+    "producer",
+    "payload"
+  ],
+  "properties": {
+    "messageId": {
+      "type": "string",
+      "format": "uuid",
+      "description": "Уникальный id сообщения; ключ идемпотентности consumer'а."
+    },
+    "correlationId": {
+      "type": "string",
+      "format": "uuid",
+      "description": "Сквозной id бизнес-операции."
+    },
+    "causationId": {
+      "type": "string",
+      "format": "uuid",
+      "description": "messageId команды/события, вызвавшего это сообщение."
+    },
+    "type": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]*(\\.[a-z][a-z0-9-]*)+$",
+      "examples": ["orders.commands.create", "orders.events.order-placed"]
+    },
+    "version": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "timestamp": {
+      "type": "string",
+      "format": "date-time",
+      "description": "Timezone-aware ISO-8601."
+    },
+    "producer": {
+      "type": "string",
+      "minLength": 1,
+      "examples": ["customer-bff", "core.orders"]
+    },
+    "tenantId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "capabilities": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9-]*(\\.[a-z][a-z0-9-]*)+$"
+      },
+      "default": []
+    },
+    "payload": {
+      "type": "object"
+    }
+  }
+}

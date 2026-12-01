@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://python-ee.local/contracts/events/orders.events.order-placed.v1.schema.json",
+  "title": "orders.events.order-placed.v1 payload",
+  "description": "Заказ создан. Содержит snapshot позиций и адрес доставки для проекции delivery.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "orderId",
+    "customerId",
+    "items",
+    "totalAmount",
+    "placedAt",
+    "deliveryAddress",
+    "recipient"
+  ],
+  "properties": {
+    "orderId": { "type": "string", "format": "uuid" },
+    "customerId": { "type": "string", "format": "uuid" },
+    "items": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "common.schema.json#/$defs/OrderItemSnapshot" }
+    },
+    "totalAmount": { "$ref": "common.schema.json#/$defs/Money" },
+    "placedAt": { "type": "string", "format": "date-time" },
+    "deliveryAddress": { "$ref": "common.schema.json#/$defs/Address" },
+    "recipient": { "$ref": "common.schema.json#/$defs/Recipient" },
+    "comment": { "type": "string", "maxLength": 1000 }
+  }
+}

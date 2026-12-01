@@ -8,13 +8,26 @@ capabilities:
   - orders.order.read.own
 
 kafka:
-  produces: []
-  subscribes: []
+  produces:
+    - topic: orders.commands.create.v1
+      type: orders.commands.create
+  subscribes:
+    - topic: orders.events.order-status-changed.v1
+      type: orders.events.order-status-changed
+      group: customer-bff.realtime.local
   replies: []
 
-read_models: []
+read_models:
+  - id: catalog_list
+    method: GET
+    path: /customer/catalog
+    source: GET /api/v1/catalog/products
+  - id: order_by_id
+    method: GET
+    path: /customer/orders/{orderId}
+    source: GET /api/v1/orders/{orderId}
 
 ui:
   theme: customer
-  modules: []
-  routes: []
+  modules: [catalog, cart, orders]
+  routes: [/catalog, /cart, /orders]

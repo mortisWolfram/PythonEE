@@ -1,0 +1,113 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://python-ee.local/contracts/manifest.schema.json",
+  "title": "Client manifest",
+  "description": "Декларативное описание BFF-клиента: роль, capabilities, Kafka-биндинги, read-модели, UI.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["name", "version", "role", "capabilities", "kafka"],
+  "properties": {
+    "name": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]*$",
+      "examples": ["customer", "seller", "courier"]
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^\\d+\\.\\d+\\.\\d+$",
+      "examples": ["0.1.0"]
+    },
+    "role": {
+      "type": "string",
+      "enum": ["customer", "seller", "courier"]
+    },
+    "capabilities": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9-]*(\\.[a-z][a-z0-9-]*)+$"
+      }
+    },
+    "kafka": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["produces", "subscribes", "replies"],
+      "properties": {
+        "produces": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/KafkaBinding" }
+        },
+        "subscribes": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/KafkaBinding" }
+        },
+        "replies": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Зарезервировано для Kafka request-reply; в MVP пусто.",
+          "default": []
+        }
+      }
+    },
+    "read_models": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/ReadModel" },
+      "default": []
+    },
+    "ui": { "$ref": "#/$defs/Ui" },
+    "features": {
+      "type": "array",
+      "items": { "type": "string" },
+      "default": []
+    }
+  },
+  "$defs": {
+    "KafkaBinding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["topic", "type"],
+      "properties": {
+        "topic": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]*(\\.[a-z][a-z0-9-]*)+$"
+        },
+        "type": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]*(\\.[a-z][a-z0-9-]*)+$"
+        },
+        "group": {
+          "type": "string",
+          "description": "Опционально; для subscribe."
+        }
+      }
+    },
+    "ReadModel": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "method", "path", "source"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" },
+        "method": { "type": "string", "enum": ["GET"] },
+        "path": { "type": "string", "pattern": "^/" },
+        "source": { "type": "string", "pattern": "^GET /" }
+      }
+    },
+    "Ui": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "theme": { "type": "string" },
+        "modules": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "routes": {
+          "type": "array",
+          "items": { "type": "string", "pattern": "^/" }
+        }
+      }
+    }
+  }
+}

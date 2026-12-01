@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://python-ee.local/contracts/events/orders.events.order-shipped.v1.schema.json",
+  "title": "orders.events.order-shipped.v1 payload",
+  "description": "Продавец отгрузил свои позиции. Может быть несколько событий на заказ.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["orderId", "sellerId", "shippedItemIds", "shippedAt", "orderStatus"],
+  "properties": {
+    "orderId": { "type": "string", "format": "uuid" },
+    "sellerId": { "type": "string", "format": "uuid" },
+    "shippedItemIds": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "type": "string", "format": "uuid" },
+      "description": "productId отгруженных позиций."
+    },
+    "shippedAt": { "type": "string", "format": "date-time" },
+    "orderStatus": {
+      "type": "string",
+      "enum": ["partially_shipped", "shipped"],
+      "description": "Статус заказа после этой отгрузки. delivery создаёт доставку только при shipped."
+    }
+  }
+}

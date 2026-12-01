@@ -11,10 +11,13 @@ from modules.orders.domain.exceptions import OrderNotFoundError
 from modules.orders.domain.repository import OrderRepository
 from modules.orders.domain.value_objects import (
     CustomerId,
+    DeliveryAddress,
     Money,
     OrderId,
     OrderStatus,
     ProductId,
+    ProductName,
+    Recipient,
     SellerId,
 )
 from modules.orders.infrastructure.models import OrderItemModel, OrderModel
@@ -66,6 +69,7 @@ class SQLAlchemyOrderRepository(OrderRepository):
 
 
 def _to_model(order: Order) -> OrderModel:
+    total = order.total_amount()
     return OrderModel(
         id=order.id.value,
         customer_id=order.customer_id.value,
@@ -73,11 +77,17 @@ def _to_model(order: Order) -> OrderModel:
         status=order.status.value,
         created_at=order.created_at,
         shipped_at=order.shipped_at,
+        delivery_address=order.delivery_address.to_dict(),
+        recipient=order.recipient.to_dict(),
+        comment=order.comment,
+        total_amount=total.amount,
+        total_currency=total.currency,
         items=[
             OrderItemModel(
                 id=uuid4(),
                 product_id=i.product_id.value,
                 seller_id=i.seller_id.value,
+                name=i.name.value,
                 quantity=i.quantity,
                 unit_price_amount=i.unit_price.amount,
                 unit_price_currency=i.unit_price.currency,
@@ -96,6 +106,7 @@ def _to_domain(model: OrderModel) -> Order:
             OrderItem(
                 product_id=ProductId(i.product_id),
                 seller_id=SellerId(i.seller_id),
+                name=ProductName(i.name),
                 quantity=i.quantity,
                 unit_price=Money(amount=i.unit_price_amount, currency=i.unit_price_currency),
                 shipped=i.shipped,
@@ -104,6 +115,9 @@ def _to_domain(model: OrderModel) -> Order:
         ],
         status=OrderStatus(model.status),
         created_at=model.created_at,
+        delivery_address=DeliveryAddress.from_dict(model.delivery_address),
+        recipient=Recipient.from_dict(model.recipient),
+        comment=model.comment,
         shipped_at=model.shipped_at,
         tenant_id=model.tenant_id,
     )

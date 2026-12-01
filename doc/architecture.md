@@ -1,0 +1,832 @@
+# Архитектура PythonEE (MVP)
+
+> Модульное ядро, event-driven интеграция через Apache Kafka,
+> три клиентских BFF и read-only HTTP API для чтения.
+>
+> **Версия:** 2.0 (MVP)
+> **Статус:** Accepted for MVP implementation
+> **Дата:** 2026-11-27
+> **Предыдущая версия:** 1.0 Draft (2026-10-20) — переработана под MVP
+
+## Содержание
+
+- [1. Цели и границы](#1-цели-и-границы)
+- [2. Архитектурные драйверы](#2-архитектурные-драйверы)
+- [3. Контекст системы](#3-контекст-системы)
+- [4. Контейнеры и модули](#4-контейнеры-и-модули)
+- [5. Доменная модель](#5-доменная-модель)
+- [6. Kafka-интеграция](#6-kafka-интеграция)
+- [7. Read path](#7-read-path)
+- [8. Realtime](#8-realtime)
+- [9. Auth и tenancy](#9-auth-и-tenancy)
+- [10. BFF ↔ core](#10-bff--core)
+- [11. Сквозные сценарии](#11-сквозные-сценарии)
+- [12. Отказоустойчивость](#12-отказоустойчивость)
+- [13. Наблюдаемость](#13-наблюдаемость)
+- [14. Развёртывание](#14-развёртывание)
+- [15. Текущее состояние и цель MVP](#15-текущее-состояние-и-цель-mvp)
+- [16. Безопасность и PII](#16-безопасность-и-pii)
+- [17. Риски и открытые вопросы](#17-риски-и-открытые-вопросы)
+- [18. Индекс ADR](#18-индекс-adr)
+- [Приложение A. Направления развития](#приложение-a-направления-развития)
+
+---
+
+## 1. Цели и границы
+
+### 1.1. Цель MVP
+
+Покупатель видит каталог, кладёт товар в корзину, оформляет заказ.
+Продавец видит заказ и меняет его статус. Курьер видит назначенный заказ
+и отмечает доставку. Покупатель видит статус заказа в реальном времени.
+
+Полный контракт — [`mvp-scope.md`](./mvp-scope.md).
+
+### 1.2. Входит в MVP
+
+- Каталог: список и карточка товара.
+- Корзина на клиенте; checkout через BFF.
+- Заказ: создание, отгрузка продавцом, доставка курьером.
+- Статусы `new → partially_shipped → shipped → delivered`.
+- Read-only HTTP API ядра для BFF.
+- Realtime-статус через SSE.
+- Auth-stub на заголовках (без логина/регистрации).
+- JSON-контракты и contract-тесты.
+
+### 1.3. Не входит в MVP
+
+- Оплата, возвраты, сверки.
+- Отзывы, рейтинги, чат поддержки.
+- Аналитика и отчёты.
+- Мультитенантность и white-label.
+- Уведомления (email/push) как продуктовый сценарий.
+- Админ-панель, ручной диспетчер.
+- Мобильные приложения.
+- Schema Registry/Protobuf.
+- Kafka request-reply.
+- Резервирование остатков.
+- Отмена заказа.
+
+> Модуль `notifications` существует в коде как log-sink, но в MVP-контракт
+> не входит. Его наличие не расширяет scope.
+
+---
+
+## 2. Архитектурные драйверы
+
+| Драйвер | Как достигаем |
+|---|---|
+| Слабая связанность | Kafka-команды/события, модульные границы, import-linter |
+| Расширяемость клиентов | BFF + manifest + capability-модель |
+| Надёжность | Transactional Outbox, идемпотентность, DLQ |
+| Асинхронность | Write path через Kafka, 202 Accepted |
+| Простой read path | Внутренний HTTP read API ядра |
+| Реальное время | SSE из BFF, подписка на `order-status-changed` |
+| Эволюция контрактов | Версионирование топиков, JSON Schema, ADR |
+| Скорость MVP | Минимум инфраструктуры: без SR, без read-БД, без WebSocket |
+
+---
+
+## 3. Контекст системы
+
+```mermaid
+flowchart LR
+    Customer[Customer SPA] --> CustomerBFF[Customer BFF]
+    Seller[Seller SPA] --> SellerBFF[Seller BFF]
+    Courier[Courier SPA] --> CourierBFF[Courier BFF]
+
+    CustomerBFF -->|commands| Kafka[(Kafka)]
+    SellerBFF -->|commands| Kafka
+    CourierBFF -->|commands| Kafka
+
+    Kafka -->|commands| Core[CORE modular monolith]
+    Core -->|events| Kafka
+    Kafka -->|events| CustomerBFF
+    Kafka -->|events| SellerBFF
+    Kafka -->|events| CourierBFF
+
+    CustomerBFF -->|read-only HTTP| Core
+    SellerBFF -->|read-only HTTP| Core
+    CourierBFF -->|read-only HTTP| Core
+
+    Core --> Postgres[(Postgres)]
+    Core -->|outbox relay| Kafka
+```
+
+**Ключевое правило:**
+
+- **Write path** — только Kafka.
+- **Read path** — только внутренний HTTP read API ядра.
+- **Realtime** — SSE из BFF, источник — Kafka-события.
+
+---
+
+## 4. Контейнеры и модули
+
+### 4.1. Ядро (Core)
+
+Модульный монолит: один процесс, один event loop, одна БД.
+Модули — bounded contexts; прямой импорт внутренних классов другого
+модуля запрещён (кроме shared и application-портов).
+
+| Модуль | Ответственность | Статус в MVP |
+|---|---|---|
+| `identity` | Пользователи, роли, capabilities | Домен есть; API/auth — stub |
+| `catalog` | Товары, цены, остатки | Запись `create-product`; чтение — read API |
+| `orders` | Заказ, позиции, статусы, отгрузка | Create/ship есть; delivered/read — Phase 4–6 |
+| `delivery` | Доставка, назначение курьера | Новый модуль (Phase 5) |
+| `notifications` | Реакция на события (log-sink) | Вне MVP-контракта |
+| `payments` | Платежи | Out of scope, пустой модуль |
+
+### 4.2. Клиентские BFF
+
+| BFF | Роль | Публичный префикс | Статус |
+|---|---|---|---|
+| `customer-bff` | Покупатель | `/customer` | Skeleton (`/health`) |
+| `seller-bff` | Продавец | `/seller` | Отсутствует |
+| `courier-bff` | Курьер | `/courier` | Отсутствует |
+
+BFF не содержит бизнес-правил: валидирует вход, проверяет capability,
+публикует команды, читает core read API, стримит события.
+
+### 4.3. Общие пакеты
+
+- `packages/bff-kit` — общий рантайм BFF (см. §10.3).
+- `packages/python-ee-common` — общие примитивы (пока пуст).
+
+### 4.4. Инфраструктура
+
+- Kafka (KRaft) — backbone.
+- Postgres — состояние ядра.
+- Schema Registry — контейнер есть, **не используется** (ADR-0011).
+- Kafka UI — отладка.
+- Docker Compose — локальный запуск.
+
+### 4.5. Слои модуля
+
+| Слой | Назначение | Зависимости |
+|---|---|---|
+| Domain | Сущности, агрегаты, VO, доменные события | Нет внешних |
+| Application | Командные хендлеры, Unit of Work, порты | Domain |
+| Infrastructure | SQLAlchemy, Kafka, Outbox, idempotency | Application/Domain |
+| Presentation | Kafka-консьюмеры, DTO, маппинг | Application |
+
+Правило: **Presentation → Application → Domain**. Infrastructure
+реализует порты. `import-linter` проверяет слои и чистоту домена.
+
+---
+
+## 5. Доменная модель
+
+### 5.1. Order
+
+`Order` — aggregate root; `OrderItem` — сущность внутри агрегата.
+Границы и инварианты — ADR-0006.
+
+Ключевые поля:
+
+- `id`, `customerId`, `tenantId`
+- `items[]`: `productId`, `sellerId`, `name` (snapshot), `quantity`,
+  `unitPrice`, `shipped`
+- `status`, `createdAt`, `shippedAt`, `deliveredAt`
+- `deliveryAddress`, `recipient` (snapshot, ADR-0010)
+- `version` (оптимистическая блокировка)
+
+### 5.2. Delivery
+
+`Delivery` — aggregate root модуля `delivery` (ADR-0008):
+
+- `deliveryId`, `orderId` (unique)
+- `courierId`, `status`
+- `address`, `recipient` (snapshot)
+- `createdAt`, `assignedAt`, `pickedUpAt`, `deliveredAt`
+- `version`
+
+Статусы: `pending_assignment`, `assigned`, `picked_up`, `delivered`,
+`failed` (резерв).
+
+### 5.3. Статусная модель заказа
+
+Канонические статусы (ADR-0007):
+
+```mermaid
+stateDiagram-v2
+    [*] --> new: order-placed
+    new --> partially_shipped: ship (часть позиций)
+    new --> shipped: ship (все позиции)
+    partially_shipped --> shipped: ship (последняя позиция)
+    shipped --> delivered: delivery-completed
+    delivered --> [*]
+```
+
+- `new` — создан, ничего не отгружено.
+- `partially_shipped` — часть позиций отгружена.
+- `shipped` — все позиции отгружены.
+- `delivered` — доставка завершена.
+
+Создание заказа публикует `order-placed`; последующие переходы —
+`order-status-changed`. `delivered` ставит `orders` по событию
+`delivery-completed`, не курьер и не BFF напрямую.
+
+### 5.4. Catalog
+
+`Product`: `id`, `sellerId`, `name`, `price` (Money), `quantity`,
+`tenantId`. В MVP запись — через `catalog.commands.create-product.v1`;
+чтение — через core read API.
+
+### 5.5. Identity
+
+`User`: `id`, `email`, `role`, `capabilities`, `isActive`, `tenantId`.
+Роли домена: `customer`, `seller`, `courier`, `admin`, `support`;
+в MVP используются только `customer`, `seller`, `courier`.
+Capabilities — гранулярные права (`orders.order.ship.own` и т.п.).
+
+---
+
+## 6. Kafka-интеграция
+
+### 6.1. Именование
+
+```
+{domain}.{kind}.{name}.v{major}
+```
+
+`kind`: `commands` | `events` | `dlq`.
+Примеры:
+
+- `orders.commands.create.v1`
+- `orders.events.order-placed.v1`
+- `delivery.events.delivery-completed.v1`
+- `orders.commands.ship.v1.dlq.v1`
+
+### 6.2. Конверт
+
+Единый `EventEnvelope` (wire — camelCase):
+
+```json
+{
+  "messageId": "b1e5…",
+  "correlationId": "a3c2…",
+  "causationId": "f9d1…",
+  "type": "orders.commands.create",
+  "version": 1,
+  "timestamp": "2026-11-27T10:00:00Z",
+  "producer": "customer-bff",
+  "tenantId": "tenant-42",
+  "capabilities": ["orders.order.create"],
+  "payload": { "customerId": "…", "items": [] }
+}
+```
+
+Обязательные поля: `messageId`, `correlationId`, `type`, `version`,
+`timestamp`, `producer`, `payload`. `causationId`, `tenantId`,
+`capabilities` — опциональные. Схема —
+`doc/contracts/events/envelope.schema.json`.
+
+### 6.3. Топики
+
+Полный каталог — [`contracts/topics.md`](./contracts/topics.md).
+
+| Топик | Key | Producer | Consumer |
+|---|---|---|---|
+| `catalog.commands.create-product.v1` | `sellerId` | seller-bff | core.catalog |
+| `orders.commands.create.v1` | `orderId` | customer-bff | core.orders |
+| `orders.commands.ship.v1` | `orderId` | seller-bff | core.orders |
+| `delivery.commands.mark-delivered.v1` | `deliveryId` | courier-bff | core.delivery |
+| `orders.events.order-placed.v1` | `orderId` | core.orders | notifications, core.delivery (проекция адреса) |
+| `orders.events.order-shipped.v1` | `orderId` | core.orders | notifications, core.delivery |
+| `orders.events.order-status-changed.v1` | `orderId` | core.orders | customer-bff realtime; future read models |
+| `delivery.events.delivery-assigned.v1` | `deliveryId` | core.delivery | courier-bff |
+| `delivery.events.delivery-completed.v1` | `deliveryId` | core.delivery | core.orders |
+
+DLQ: `{source_topic}.dlq.v1` (например,
+`orders.commands.create.v1.dlq.v1`).
+
+### 6.4. Партиционирование и порядок
+
+- Ключ = ID агрегата: `orderId`, `deliveryId`, `customerId`.
+- `orders.commands.create` использует `orderId`, который BFF генерирует
+  детерминированно из `Idempotency-Key` (UUIDv5).
+- Исключение — `catalog.commands.create-product`: `productId`
+  генерируется в ядре, поэтому ключ — `sellerId` (порядок в рамках
+  продавца).
+- Порядок гарантируется в рамках ключа/партиции.
+- MVP: 3–6 партиций на топик, replication factor 1 (локально).
+- Увеличение партиций меняет маппинг ключей — планировать заранее.
+
+### 6.5. Transactional Outbox
+
+1. В одной транзакции с изменением агрегата пишем `outbox_messages`.
+2. `OutboxRelay` поллит непубликованные записи и отправляет в Kafka.
+3. После успешной отправки — `published_at`.
+4. Гарантия: at-least-once; возможны дубли при падении между send и
+   mark. Потребители обязаны быть идемпотентными.
+5. `attempts`/`last_error`; после `max_attempts` запись остаётся
+   неопубликованной и требует ручного разбора (MVP).
+
+### 6.6. Идемпотентность
+
+- Таблица `processed_messages` (Postgres), ключ — `messageId`.
+- Consumer: `is_processed` → skip + commit; иначе handler →
+  `mark_processed` → commit.
+- Ограничение: `mark_processed` вне транзакции handler'а; падение между
+  commit handler'а и `mark_processed` может привести к повторному
+  выполнению. В MVP компенсируется идемпотентными операциями
+  (upsert/проверка статуса). Future: писать idempotency в тот же UoW.
+
+### 6.7. DLQ и retry
+
+Текущее поведение (`shared/kafka/consumer.py`):
+
+| Ситуация | Действие |
+|---|---|
+| Ошибка десериализации | raw bytes → `{topic}.dlq.v1`, commit |
+| Ошибка handler'а | raw bytes → DLQ, commit |
+| Ошибка idempotency store (БД недоступна) | не commit, backoff, redelivery |
+| Дубликат `messageId` | skip, commit |
+| Ошибка публикации в DLQ | log, commit (best-effort) |
+
+DLQ-сообщение: исходные bytes, тот же key, header `x-error`
+(до 1000 символов). Автоматического replay в MVP нет.
+
+Future: retry-топик с экспоненциальным backoff, счётчик попыток,
+DLQ UI/алерты.
+
+### 6.8. Сериализация и эволюция
+
+- MVP: JSON, camelCase, `exclude_none`, JSON Schema 2020-12.
+- Версия — в имени топика (`.v1`).
+- Обратно совместимые изменения — только добавление опциональных полей.
+- Ломающее изменение — новый топик `.v2`.
+- Schema Registry/Protobuf — out of scope MVP (ADR-0011).
+
+---
+
+## 7. Read path
+
+### 7.1. CQRS-lite
+
+В MVP нет отдельных read-БД и материализованных проекций для всех
+запросов. Вместо этого:
+
+- ядро предоставляет **внутренний read-only HTTP API**;
+- BFF проксирует/агрегирует его в публичный OpenAPI;
+- для realtime и адреса доставки используются небольшие проекции из
+  Kafka-событий.
+
+Это осознанный компромисс: быстрый MVP без projection-инфраструктуры.
+При росте нагрузки — перейти на проекции (см. Приложение A).
+
+### 7.2. Эндпоинты core read API
+
+| Метод | Путь | Параметры | Возвращает |
+|---|---|---|---|
+| GET | `/api/v1/catalog/products` | `page`, `pageSize`, `sellerId`, `q` | `CatalogPage` |
+| GET | `/api/v1/catalog/products/{productId}` | — | `Product` |
+| GET | `/api/v1/orders/{orderId}` | — | `Order` (с видимостью) |
+| GET | `/api/v1/orders/{orderId}/status` | — | `OrderStatusSnapshot` |
+| GET | `/api/v1/orders` | `customerId`, `sellerId`, `status`, `page`, `pageSize` | `OrderPage` |
+| GET | `/api/v1/deliveries/{deliveryId}` | — | `Delivery` |
+| GET | `/api/v1/deliveries` | `courierId`, `status`, `page`, `pageSize` | `DeliveryPage` |
+
+Подробно — [`contracts/core-read-api.md`](./contracts/core-read-api.md).
+
+### 7.3. Видимость
+
+| Роль | Что видит |
+|---|---|
+| Customer | Свои заказы целиком; каталог |
+| Seller | Заказы, где есть его позиции; **только свои позиции**; статус заказа; без адреса, телефона и общей суммы |
+| Courier | Только свои доставки; адрес/получатель; состав заказа без цен |
+
+Проверка владения — в ядре (read API) и в BFF (defense in depth).
+
+### 7.4. Read-after-write
+
+- `POST` команды возвращает `202 Accepted` + `orderId`/`deliveryId`.
+- Клиент либо подписывается на SSE, либо поллит `GET`.
+- Целевая задержка появления статуса: p95 < 2 c локально.
+- BFF не делает синхронный запрос в ядро для подтверждения записи.
+
+### 7.5. Пагинация и ошибки
+
+- `page` (1-based), `pageSize` (default 20, max 100).
+- Ответ: `{items, page, pageSize, total}`.
+- Ошибки — RFC 7807 (`application/problem+json`):
+  `{type, title, status, detail, instance, traceId}`.
+
+---
+
+## 8. Realtime
+
+### 8.1. Транспорт
+
+- **SSE** (`text/event-stream`), не WebSocket.
+- Endpoint: `GET /customer/orders/{orderId}/stream`.
+- Один поток — один заказ; авторизация по `X-User-Id`.
+
+### 8.2. Событие
+
+```json
+{
+  "orderId": "…",
+  "status": "shipped",
+  "fromStatus": "new",
+  "changedAt": "2026-11-27T10:05:00Z",
+  "version": 3
+}
+```
+
+`event: status`, `id: <version>`.
+
+### 8.3. Жизненный цикл
+
+```mermaid
+sequenceDiagram
+    participant U as Customer SPA
+    participant B as Customer BFF
+    participant R as Core read API
+    participant K as Kafka
+
+    U->>B: GET /customer/orders/{id}/stream
+    B->>R: GET /api/v1/orders/{id}
+    R-->>B: snapshot (status, version)
+    B-->>U: event: status (snapshot)
+    loop while connected
+        K-->>B: order-status-changed
+        B-->>U: event: status
+    end
+    Note over B,U: heartbeat ": ping" каждые 15s
+```
+
+- При реконнекте клиент присылает `Last-Event-ID` (version).
+- BFF отдаёт актуальный snapshot и продолжает поток.
+- Если SSE недоступен — polling `GET /customer/orders/{orderId}`
+  каждые 5 секунд.
+- BFF consumer group: в MVP уникальная группа на инстанс
+  (`customer-bff.realtime.<instance>`), чтобы каждый инстанс получал
+  все события для своих клиентов.
+
+---
+
+## 9. Auth и tenancy
+
+### 9.1. MVP: auth-stub
+
+Публичные BFF доверяют заголовкам, которые выставляет gateway/фронтенд
+в dev-окружении:
+
+| Заголовок | Обязателен | Пример |
+|---|---|---|
+| `X-User-Id` | да | UUID |
+| `X-User-Role` | да | `customer` / `seller` / `courier` |
+| `X-Tenant-Id` | нет | `tenant-42` |
+| `X-Request-Id` | нет | UUID; BFF генерирует при отсутствии |
+
+BFF:
+
+1. Проверяет наличие/формат заголовков.
+2. Проверяет capability для endpoint'а (manifest).
+3. Подставляет `customerId`/`sellerId`/`courierId` в команду/запрос.
+4. Не доверяет query/body для идентичности.
+
+Ядро доверяет BFF во внутренней сети, но проверяет владение
+(`customer_id`, `seller_id`, `courier_id`) и доменные инварианты.
+
+### 9.2. Границы доверия
+
+- Публичный интернет → BFF: auth-stub (MVP), позже OIDC/JWT.
+- BFF → core read API: приватная сеть, заголовки идентичности.
+- BFF → Kafka: SASL/SSL и ACL — future; в локальном MVP PLAINTEXT.
+- Core → Postgres: приватная сеть.
+
+### 9.3. Capability-модель
+
+Capability — гранулярное право, например:
+
+- `catalog.product.read`
+- `orders.order.create`
+- `orders.order.read.own`
+- `orders.order.ship.own`
+- `delivery.delivery.read.own`
+- `delivery.delivery.complete.own`
+
+BFF проверяет capability; ядро проверяет владение и доменные правила.
+Манифест клиента — единственный источник списка capabilities
+(см. `contracts/manifest.md`).
+
+### 9.4. Future
+
+- OIDC/JWT: `sub`, `roles`, `tenant`, `capabilities`.
+- mTLS между BFF и core.
+- Kafka ACL из manifest.
+- Аудит команд.
+
+---
+
+## 10. BFF ↔ core
+
+### 10.1. Write path
+
+BFF публикует команду в Kafka:
+
+1. Валидирует HTTP-запрос; для checkout/ship/delivered — pre-validation
+   через core read API (существование, владение, статус, остаток).
+2. Формирует `EventEnvelope` (`messageId` = `Idempotency-Key`).
+3. Для создания заказа вычисляет `orderId = uuid5(Idempotency-Key)` и
+   кладёт его в payload; ключ сообщения — `orderId`.
+4. Публикует в топик с ключом агрегата.
+5. Возвращает `202 Accepted` + `orderId`/URL статуса.
+
+### 10.2. Read path
+
+BFF вызывает core read API по HTTP:
+
+- таймауты (например, 2 c), retry на idempotent GET;
+- маппинг ошибок в RFC 7807;
+- кэширование — future (в MVP без кэша).
+
+### 10.3. Scope `bff-kit` (MVP)
+
+**Входит:**
+
+- FastAPI app factory + lifespan.
+- Настройки (pydantic-settings).
+- Загрузка/валидация `client-manifest.yaml`.
+- Auth-stub + capability guard.
+- HTTP-клиент core read API (`httpx`).
+- Kafka producer команд (`aiokafka` + envelope).
+- `Idempotency-Key` → `messageId`.
+- SSE helper + Kafka consumer для realtime.
+- RFC 7807 ошибки.
+- `/health`, `/ready`, структурные логи, request/correlation id.
+
+**Не входит:**
+
+- UI/фронтенды.
+- OAuth/OIDC/JWT.
+- Service discovery, mTLS, rate limiting, audit.
+- Schema Registry/Protobuf.
+- Собственная read-БД/проекции.
+- Kafka request-reply (`replies` зарезервировано).
+
+### 10.4. Manifest
+
+Схема — `contracts/manifest.schema.json`, описание —
+`contracts/manifest.md`. Пример:
+
+```yaml
+name: customer
+version: 0.1.0
+role: customer
+capabilities:
+  - catalog.product.read
+  - orders.order.create
+  - orders.order.read.own
+kafka:
+  produces:
+    - topic: orders.commands.create.v1
+      type: orders.commands.create
+  subscribes:
+    - topic: orders.events.order-status-changed.v1
+      type: orders.events.order-status-changed
+  replies: []
+read_models:
+  - id: catalog_list
+    method: GET
+    path: /customer/catalog
+    source: GET /api/v1/catalog/products
+ui:
+  theme: customer
+  modules: [catalog, cart, orders]
+  routes: [/catalog, /cart, /orders]
+```
+
+---
+
+## 11. Сквозные сценарии
+
+### 11.1. Checkout
+
+```mermaid
+sequenceDiagram
+    participant U as Customer SPA
+    participant B as Customer BFF
+    participant K as Kafka
+    participant O as Core Orders
+    participant C as Core Catalog
+    participant DB as Postgres
+
+    U->>B: POST /customer/orders + Idempotency-Key
+    B->>C: GET /api/v1/catalog/products/{id} (pre-validation)
+    C-->>B: exists / availableQuantity
+    B->>K: orders.commands.create.v1
+    B-->>U: 202 {orderId, statusUrl}
+    K->>O: command
+    O->>C: resolve name/price/seller (in-process port, authoritative)
+    C-->>O: name/price/seller/availability
+    O->>DB: order + outbox (one tx)
+    O-->>K: order-placed (outbox relay)
+    K-->>B: order-status-changed (later transitions)
+    B-->>U: SSE / polling
+```
+
+### 11.2. Отгрузка продавцом
+
+```mermaid
+sequenceDiagram
+    participant S as Seller SPA
+    participant SB as Seller BFF
+    participant K as Kafka
+    participant O as Core Orders
+    participant D as Core Delivery
+
+    S->>SB: POST /seller/orders/{id}/ship
+    SB->>K: orders.commands.ship.v1
+    SB-->>S: 202
+    K->>O: command
+    O->>O: order.ship(sellerId)
+    O-->>K: order-shipped + order-status-changed
+    K->>D: order-shipped
+    D->>D: create Delivery + assign courier
+    D-->>K: delivery-assigned
+```
+
+### 11.3. Доставка курьером
+
+```mermaid
+sequenceDiagram
+    participant C as Courier SPA
+    participant CB as Courier BFF
+    participant K as Kafka
+    participant D as Core Delivery
+    participant O as Core Orders
+    participant B as Customer BFF
+
+    C->>CB: POST /courier/deliveries/{id}/delivered
+    CB->>K: delivery.commands.mark-delivered.v1
+    CB-->>C: 202
+    K->>D: command
+    D->>D: mark delivered
+    D-->>K: delivery-completed
+    K->>O: delivery-completed
+    O->>O: status = delivered
+    O-->>K: order-status-changed
+    K-->>B: order-status-changed
+    B-->>C: SSE status
+```
+
+### 11.4. Realtime
+
+См. §8.3. BFF отдаёт snapshot при подключении, затем стримит
+`order-status-changed`.
+
+---
+
+## 12. Отказоустойчивость
+
+| Отказ | Поведение | Восстановление |
+|---|---|---|
+| Handler упал | Сообщение в DLQ, offset commit | Ручной разбор/replay (future) |
+| Deserialization failed | Raw bytes в DLQ, commit | Ручной разбор |
+| Postgres недоступен (idempotency) | Нет commit, backoff | Redelivery |
+| Outbox send failed | `attempts++`, `last_error` | Повторный poll |
+| Outbox crash после send | Дубликат в Kafka | Идемпотентный consumer |
+| Delivery нет курьера | `pending_assignment` | Таймер/повторная попытка |
+| BFF упал | Клиент переподключается | Snapshot + `Last-Event-ID` |
+| Core read API недоступен | BFF 503 | Retry/fallback |
+
+---
+
+## 13. Наблюдаемость
+
+- `structlog` (JSON в prod, human-readable локально).
+- Обязательные поля логов: `message_id`, `correlation_id`, `topic`,
+  `type`, `order_id`/`delivery_id`.
+- OpenTelemetry-зависимости уже в `core`; экспортёр — future.
+- Метрики (future): consumer lag, DLQ rate, outbox backlog, HTTP p95,
+  SSE connections.
+- `/health` — liveness; `/ready` — БД (и Kafka — future).
+
+---
+
+## 14. Развёртывание
+
+### 14.1. Локально
+
+```bash
+docker compose up -d          # Kafka, Postgres, SR, Kafka UI
+uv sync
+cd core && uv run alembic upgrade head
+cd core && uv run uvicorn main:app --reload
+```
+
+Топики создаются скриптом `infra/kafka/create-topics.sh`; состав
+синхронизирован с `contracts/topics.md` и проверяется в CI.
+
+### 14.2. Контейнеры (Phase 1)
+
+- `core` — FastAPI + consumers + outbox relay.
+- `customer-bff`, `seller-bff`, `courier-bff` — отдельные контейнеры.
+- `kafka-init` — создание топиков.
+- Postgres, Kafka, Schema Registry (optional), Kafka UI.
+
+### 14.3. CI
+
+- `ruff`, `mypy`, `import-linter`, `pytest` для `core`.
+- Contract-тесты JSON Schema.
+- E2E на testcontainers (Kafka + Postgres).
+- Phase 1: расширить на `clients/*` и `packages/*`.
+
+---
+
+## 15. Текущее состояние и цель MVP
+
+| Область | Сейчас | Цель MVP | Фаза |
+|---|---|---|---|
+| Orders create/ship | Есть | Есть + delivered | 4–6 |
+| Catalog write | Есть | Есть | — |
+| Catalog read | Нет | Read API + BFF | 2 |
+| Cart | Нет | Клиентская | 3 |
+| Checkout | Нет | BFF → Kafka | 3 |
+| Order status read | Нет | Read API + BFF | 6 |
+| Realtime | Нет | SSE | 6 |
+| Seller BFF | Нет | Сервис + endpoints | 4 |
+| Courier BFF | Нет | Сервис + endpoints | 5 |
+| Delivery | Пусто | Модуль + миграция | 5 |
+| Auth | Нет | Stub-заголовки | 1–3 |
+| Read API | Нет | HTTP `/api/v1` | 2–6 |
+| bff-kit | Рантайм BFF | Рантайм BFF | 1 |
+| Contracts | JSON Schema + OpenAPI | JSON Schema + OpenAPI | 0 |
+| Schema Registry | Контейнер (profile) | Не используется | — |
+| Topics | Синхронизированы | Синхронизированы | 1 |
+| CI | Workspace + e2e | Workspace + e2e | 1 |
+
+---
+
+## 16. Безопасность и PII
+
+- PII: адрес, имя, телефон получателя.
+- Хранение: `orders` + `deliveries` (snapshot); доступ по роли.
+- События: `order-placed` содержит адрес для проекции `delivery`;
+  ограничить retention и доступ к топику.
+- Логи: не логировать полный адрес/телефон; маскировать.
+- Auth: stub-заголовки только для dev/MVP; production — OIDC/JWT + mTLS.
+- Kafka: локально PLAINTEXT; production — SASL/SSL + ACL.
+- SQL-инъекции: SQLAlchemy ORM/параметризованные запросы.
+- Валидация: Pydantic DTO на границах.
+
+---
+
+## 17. Риски и открытые вопросы
+
+| Риск/вопрос | Влияние | Решение |
+|---|---|---|
+| Oversell из-за отсутствия резервирования | Среднее | Принять в MVP; future reserve-stock |
+| `partially_shipped` усложняет UI | Низкое | MVP-демо с одним продавцом; UI показывает детали |
+| Eventual consistency | Низкое | SSE + polling; 202 |
+| Один инстанс BFF для SSE | Среднее | MVP; future Redis pub/sub |
+| PII в Kafka | Среднее | ACL/retention; не логировать |
+| Read API — единая точка | Среднее | Индексы, кэш (future) |
+| Нет retry перед DLQ | Низкое | Future retry-топик |
+| Idempotency вне транзакции | Низкое | Идемпотентные операции; future UoW |
+
+---
+
+## 18. Индекс ADR
+
+| ADR | Тема |
+|---|---|
+| [0001](./adr/0001-monorepo.md) | Monorepo |
+| [0002](./adr/0002-kafka-backbone.md) | Kafka backbone |
+| [0003](./adr/0003-walking-skeleton.md) | Walking skeleton |
+| [0004](./adr/0004-kafka-client.md) | aiokafka |
+| [0005](./adr/0005-di-approach.md) | DI |
+| [0006](./adr/0006-orders-aggregate.md) | Границы Order |
+| [0007](./adr/0007-order-status-model.md) | Статусная модель |
+| [0008](./adr/0008-courier-delivery-model.md) | Delivery/курьер |
+| [0009](./adr/0009-bff-core-integration.md) | BFF ↔ core |
+| [0010](./adr/0010-cart-pricing-delivery-address.md) | Корзина/цена/адрес |
+| [0011](./adr/0011-schema-registry.md) | JSON vs Schema Registry |
+
+---
+
+## Приложение A. Направления развития
+
+Идеи из v1.0, которые **не входят в MVP**, но остаются ориентиром:
+
+- **Материализованные read-модели** в BFF/отдельной read-БД вместо
+  HTTP read API; rebuild из Kafka.
+- **WebSocket** для двусторонних сценариев; SSE остаётся для статусов.
+- **OIDC/JWT**, mTLS, Kafka ACL, аудит команд.
+- **Schema Registry + Protobuf/Avro**, AsyncAPI-генерация.
+- **Kafka request-reply** (`*.replies.v1`) для строго синхронных
+  сценариев (аутентификация).
+- **Мультитенантность/white-label**: `tenantId` в JWT и конверте,
+  изоляция данных, темы.
+- **Админ-панель/диспетчер**: ручное назначение курьеров, модерация,
+  возвраты.
+- **Frontend kit и генераторы BFF** (`copier`/`cookiecutter`).
+- **Платежи, уведомления, отзывы, аналитика** — отдельные модули.
+- **Retry-топики и DLQ UI**, автоматический replay.
+- **Резервирование остатков** и сага отмены заказа.

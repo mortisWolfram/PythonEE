@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
 from types import TracebackType
 from typing import Self
 from uuid import UUID, uuid4
@@ -9,7 +10,7 @@ from modules.catalog.application.handlers import CreateProductHandler
 from modules.catalog.application.unit_of_work import ProductUnitOfWork
 from modules.catalog.domain.entities import Product
 from modules.catalog.domain.repository import ProductRepository
-from modules.catalog.domain.value_objects import ProductId
+from modules.catalog.domain.value_objects import ProductId, SellerId
 
 
 class _Storage:
@@ -34,6 +35,31 @@ class _FakeProductRepository(ProductRepository):
         if product is None:
             raise LookupError(str(id.value))
         return product
+
+    async def get_many(
+        self,
+        ids: Sequence[ProductId],
+        tenant_id: str | None = None,
+    ) -> list[Product]:
+        wanted = {product_id.value for product_id in ids}
+        return [
+            product
+            for product in self._s.products.values()
+            if product.id.value in wanted
+            and (tenant_id is None or product.tenant_id in (None, tenant_id))
+        ]
+
+    async def list_page(
+        self,
+        *,
+        page: int,
+        page_size: int,
+        seller_id: SellerId | None = None,
+        tenant_id: str | None = None,
+        search: str | None = None,
+    ) -> tuple[list[Product], int]:
+        products = list(self._s.products.values())
+        return products, len(products)
 
 
 class _FakeUoW(ProductUnitOfWork):

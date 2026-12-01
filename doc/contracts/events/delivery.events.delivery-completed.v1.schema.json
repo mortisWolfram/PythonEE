@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://python-ee.local/contracts/events/delivery.events.delivery-completed.v1.schema.json",
+  "title": "delivery.events.delivery-completed.v1 payload",
+  "description": "Доставка завершена. Orders переводит заказ в delivered.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["deliveryId", "orderId", "courierId", "deliveredAt"],
+  "properties": {
+    "deliveryId": { "type": "string", "format": "uuid" },
+    "orderId": { "type": "string", "format": "uuid" },
+    "courierId": { "type": "string", "format": "uuid" },
+    "deliveredAt": { "type": "string", "format": "date-time" }
+  }
+}

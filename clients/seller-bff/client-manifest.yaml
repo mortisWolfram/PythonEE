@@ -1,0 +1,29 @@
+name: seller
+version: 0.1.0
+role: seller
+
+capabilities:
+  - orders.order.read.own
+  - orders.order.ship.own
+
+kafka:
+  produces:
+    - topic: orders.commands.ship.v1
+      type: orders.commands.ship
+  subscribes: []
+  replies: []
+
+read_models:
+  - id: seller_orders
+    method: GET
+    path: /seller/orders
+    source: GET /api/v1/orders?sellerId={userId}
+  - id: seller_order_by_id
+    method: GET
+    path: /seller/orders/{orderId}
+    source: GET /api/v1/orders/{orderId}
+
+ui:
+  theme: seller
+  modules: [orders]
+  routes: [/orders]

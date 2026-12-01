@@ -2,9 +2,11 @@ from __future__ import annotations
 
 from datetime import datetime
 from decimal import Decimal
+from typing import Any
 from uuid import UUID
 
 from sqlalchemy import (
+    JSON,
     Boolean,
     DateTime,
     ForeignKey,
@@ -12,9 +14,14 @@ from sqlalchemy import (
     Numeric,
     String,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from shared.persistence.base import Base
+
+# ``JSONB`` on Postgres, plain ``JSON`` elsewhere (integration tests may use
+# SQLite). The migration itself always creates a real ``JSONB`` column.
+_JSON_TYPE = JSON().with_variant(JSONB, "postgresql")
 
 
 class OrderModel(Base):
@@ -28,6 +35,11 @@ class OrderModel(Base):
     shipped_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    delivery_address: Mapped[dict[str, Any]] = mapped_column(_JSON_TYPE, nullable=False)
+    recipient: Mapped[dict[str, Any]] = mapped_column(_JSON_TYPE, nullable=False)
+    comment: Mapped[str | None] = mapped_column(String(1000), nullable=True)
+    total_amount: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False)
+    total_currency: Mapped[str] = mapped_column(String(3), nullable=False)
 
     items: Mapped[list[OrderItemModel]] = relationship(
         back_populates="order",
@@ -45,6 +57,7 @@ class OrderItemModel(Base):
     )
     product_id: Mapped[UUID] = mapped_column(nullable=False, index=True)
     seller_id: Mapped[UUID] = mapped_column(nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
     quantity: Mapped[int] = mapped_column(Integer, nullable=False)
     unit_price_amount: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False)
     unit_price_currency: Mapped[str] = mapped_column(String(3), nullable=False)

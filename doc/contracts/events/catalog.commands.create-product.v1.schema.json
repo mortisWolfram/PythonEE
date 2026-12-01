@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://python-ee.local/contracts/events/catalog.commands.create-product.v1.schema.json",
+  "title": "catalog.commands.create-product.v1 payload",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["sellerId", "name", "price", "quantity"],
+  "properties": {
+    "sellerId": { "type": "string", "format": "uuid" },
+    "name": { "type": "string", "minLength": 1, "maxLength": 255 },
+    "price": {
+      "type": "string",
+      "pattern": "^\\d+(\\.\\d{1,2})?$",
+      "description": "Decimal-строка; валюта по умолчанию RUB."
+    },
+    "quantity": { "type": "integer", "minimum": 0 }
+  }
+}

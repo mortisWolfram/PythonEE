@@ -42,16 +42,18 @@ class OrdersCreateEnvelopeHandler:
             message_id=envelope.message_id,
             correlation_id=envelope.correlation_id,
             tenant_id=envelope.tenant_id,
+            order_id=dto.order_id,
             customer_id=dto.customer_id,
             items=tuple(
                 CreateOrderItemInput(
                     product_id=i.product_id,
-                    seller_id=i.seller_id,
                     quantity=i.quantity,
-                    unit_price=i.unit_price,
                 )
                 for i in dto.items
             ),
+            delivery_address=dto.delivery_address.to_value_object(),
+            recipient=dto.recipient.to_value_object(),
+            comment=dto.comment,
         )
         await self._handler.handle(command)
 

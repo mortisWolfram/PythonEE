@@ -10,8 +10,12 @@ from modules.orders.application.outbox import to_outbox
 from modules.orders.domain.entities import Order, OrderItem
 from modules.orders.domain.value_objects import (
     CustomerId,
+    DeliveryAddress,
     Money,
+    OrderId,
     ProductId,
+    ProductName,
+    Recipient,
     SellerId,
 )
 from modules.orders.infrastructure.models import OrderItemModel, OrderModel
@@ -23,15 +27,25 @@ pytestmark = pytest.mark.integration
 
 def _order_with_outbox() -> tuple[Order, OutboxMessage]:
     order = Order.create(
+        order_id=OrderId.generate(),
         customer_id=CustomerId(uuid4()),
         items=[
             OrderItem(
                 product_id=ProductId(uuid4()),
                 seller_id=SellerId(uuid4()),
+                name=ProductName("Widget"),
                 quantity=1,
                 unit_price=Money.of("100.00"),
             )
         ],
+        delivery_address=DeliveryAddress(
+            country="RU",
+            city="Москва",
+            street="Тверская",
+            building="1",
+            postal_code="101000",
+        ),
+        recipient=Recipient(name="Иван Иванов", phone="+79990000000"),
         tenant_id="tenant-1",
     )
     (event,) = order.pull_events()
