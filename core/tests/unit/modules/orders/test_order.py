@@ -3,7 +3,7 @@ from uuid import uuid4
 import pytest
 
 from modules.orders.domain.entities import Order, OrderItem
-from modules.orders.domain.events import OrderPlaced, OrderShipped
+from modules.orders.domain.events import OrderPlaced, OrderShipped, OrderStatusChanged
 from modules.orders.domain.exceptions import (
     AccessDeniedError,
     CannotShipOrderError,
@@ -208,6 +208,7 @@ def test_new_order_status_created() -> None:
     order = _order()
     assert order.status is OrderStatus.CREATED
     assert order.shipped_at is None
+    assert order.version == 1
 
 
 def test_ship_full_single_seller() -> None:
@@ -219,11 +220,22 @@ def test_ship_full_single_seller() -> None:
 
     assert order.status is OrderStatus.SHIPPED
     assert order.shipped_at is not None
+    assert order.version == 2
+
     events = order.pull_events()
-    assert len(events) == 1
-    assert isinstance(events[0], OrderShipped)
-    assert events[0].seller_id == seller
-    assert len(events[0].shipped_item_ids) == 1
+    assert len(events) == 2
+    shipped, changed = events
+    assert isinstance(shipped, OrderShipped)
+    assert shipped.seller_id == seller
+    assert len(shipped.shipped_item_ids) == 1
+    assert shipped.order_status is OrderStatus.SHIPPED
+    assert isinstance(changed, OrderStatusChanged)
+    assert changed.from_status is OrderStatus.CREATED
+    assert changed.to_status is OrderStatus.SHIPPED
+    assert changed.changed_by_role == "seller"
+    assert changed.changed_by_id == seller.value
+    assert changed.reason == "seller_shipped"
+    assert changed.version == 2
 
 
 def test_ship_partial_with_two_sellers() -> None:
@@ -234,14 +246,30 @@ def test_ship_partial_with_two_sellers() -> None:
     order.ship(sellers[0])
     assert order.status is OrderStatus.PARTIALLY_SHIPPED
     assert order.shipped_at is None
+    assert order.version == 2
     events = order.pull_events()
-    assert len(events) == 1
-    assert isinstance(events[0], OrderShipped)
-    assert events[0].seller_id == sellers[0]
+    assert len(events) == 2
+    shipped, changed = events
+    assert isinstance(shipped, OrderShipped)
+    assert shipped.seller_id == sellers[0]
+    assert shipped.order_status is OrderStatus.PARTIALLY_SHIPPED
+    assert isinstance(changed, OrderStatusChanged)
+    assert changed.from_status is OrderStatus.CREATED
+    assert changed.to_status is OrderStatus.PARTIALLY_SHIPPED
 
     order.ship(sellers[1])
-    assert order.status is OrderStatus.SHIPPED
+    # Compare the value: mypy narrows ``order.status`` to PARTIALLY_SHIPPED
+    # after the first ship(), while ship() widens it again at runtime.
+    assert order.status.value == OrderStatus.SHIPPED.value
     assert order.shipped_at is not None
+    assert order.version == 3
+    events = order.pull_events()
+    assert len(events) == 2
+    _, changed = events
+    assert isinstance(changed, OrderStatusChanged)
+    assert changed.from_status is OrderStatus.PARTIALLY_SHIPPED
+    assert changed.to_status is OrderStatus.SHIPPED
+    assert changed.version == 3
 
 
 def test_ship_twice_same_seller_raises() -> None:

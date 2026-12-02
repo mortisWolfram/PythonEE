@@ -54,11 +54,17 @@ class _FakeOrderRepository(OrderRepository):
     async def get(self, id: OrderId) -> Order | None:
         return self._s.orders.get(id.value)
 
+    async def get_for_update(self, id: OrderId) -> Order | None:
+        return self._s.orders.get(id.value)
+
     async def get_or_raise(self, id: OrderId) -> Order:
         order = await self.get(id)
         if order is None:
             raise LookupError(str(id.value))
         return order
+
+    async def list_page(self, **kwargs: object) -> tuple[list[Order], int]:
+        return [], 0
 
 
 class _FakeOutboxRepository(OutboxRepository):
@@ -172,13 +178,25 @@ async def test_handle_ships_order_and_emits_event() -> None:
     await handler.handle(command)
 
     assert order.status is OrderStatus.SHIPPED
-    assert len(storage.messages) == 1
-    msg = storage.messages[0]
-    assert msg.event_type == "orders.events.order-shipped"
-    assert msg.topic == "orders.events.order-shipped.v1"
-    assert msg.aggregate_id == str(order.id.value)
-    assert msg.payload["causation_id"] == str(command.message_id)
-    assert msg.payload["payload"]["orderId"] == str(order.id.value)
+    assert order.version == 2
+    assert len(storage.messages) == 2
+
+    shipped_msg = storage.messages[0]
+    assert shipped_msg.event_type == "orders.events.order-shipped"
+    assert shipped_msg.topic == "orders.events.order-shipped.v1"
+    assert shipped_msg.aggregate_id == str(order.id.value)
+    assert shipped_msg.payload["causation_id"] == str(command.message_id)
+    assert shipped_msg.payload["payload"]["orderId"] == str(order.id.value)
+    assert shipped_msg.payload["payload"]["orderStatus"] == "shipped"
+
+    changed_msg = storage.messages[1]
+    assert changed_msg.event_type == "orders.events.order-status-changed"
+    assert changed_msg.topic == "orders.events.order-status-changed.v1"
+    changed_payload = changed_msg.payload["payload"]
+    assert changed_payload["fromStatus"] == "new"
+    assert changed_payload["toStatus"] == "shipped"
+    assert changed_payload["version"] == 2
+    assert changed_payload["changedBy"]["role"] == "seller"
 
 
 async def test_unknown_order_raises() -> None:

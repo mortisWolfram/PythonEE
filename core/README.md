@@ -14,7 +14,7 @@ end-to-end. Клиенты (`clients/`, `packages/bff-kit`) и delivery — Phas
 | Модуль | Kafka-команды (in) | События (out) |
 |---|---|---|
 | `catalog` | `catalog.commands.create-product.v1` | — (write-only) |
-| `orders` | `orders.commands.create.v1`, `orders.commands.ship.v1` | `orders.events.order-placed.v1`, `orders.events.order-shipped.v1` |
+| `orders` | `orders.commands.create.v1`, `orders.commands.ship.v1` | `orders.events.order-placed.v1`, `orders.events.order-shipped.v1`, `orders.events.order-status-changed.v1` |
 | `notifications` | подписан на `orders.events.order-placed.v1`, `orders.events.order-shipped.v1` | — (только логирует) |
 | `identity` | — | — (справочник) |
 

@@ -12,6 +12,7 @@ import pytest
 from modules.orders.application.outbox import (
     ORDER_PLACED_TOPIC,
     ORDER_SHIPPED_TOPIC,
+    ORDER_STATUS_CHANGED_TOPIC,
     PRODUCER_NAME,
     to_outbox,
     topic_for_event,
@@ -20,12 +21,14 @@ from modules.orders.domain.events import (
     OrderPlaced,
     OrderPlacedItem,
     OrderShipped,
+    OrderStatusChanged,
 )
 from modules.orders.domain.value_objects import (
     CustomerId,
     DeliveryAddress,
     Money,
     OrderId,
+    OrderStatus,
     ProductId,
     ProductName,
     Recipient,
@@ -81,12 +84,32 @@ def _order_shipped_event() -> OrderShipped:
         seller_id=SellerId(uuid4()),
         shipped_item_ids=(ProductId(uuid4()),),
         shipped_at=datetime.now(UTC),
+        order_status=OrderStatus.SHIPPED,
+    )
+
+
+def _order_status_changed_event() -> OrderStatusChanged:
+    return OrderStatusChanged(
+        event_type="orders.events.order-status-changed",
+        occurred_at=datetime.now(UTC),
+        order_id=OrderId(uuid4()),
+        from_status=OrderStatus.CREATED,
+        to_status=OrderStatus.SHIPPED,
+        changed_at=datetime.now(UTC),
+        changed_by_role="seller",
+        changed_by_id=uuid4(),
+        reason="seller_shipped",
+        version=2,
     )
 
 
 def test_topic_for_known_events() -> None:
     assert topic_for_event("orders.events.order-placed") == ORDER_PLACED_TOPIC
     assert topic_for_event("orders.events.order-shipped") == ORDER_SHIPPED_TOPIC
+    assert (
+        topic_for_event("orders.events.order-status-changed")
+        == ORDER_STATUS_CHANGED_TOPIC
+    )
 
 
 def test_topic_for_unknown_event_raises() -> None:
@@ -210,7 +233,49 @@ def test_to_outbox_order_shipped() -> None:
     assert body["orderId"] == str(event.order_id.value)
     assert body["sellerId"] == str(event.seller_id.value)
     assert body["shippedItemIds"] == [str(p.value) for p in event.shipped_item_ids]
+    assert body["orderStatus"] == "shipped"
     assert "shippedAt" in body
+
+
+def test_to_outbox_order_status_changed() -> None:
+    event = _order_status_changed_event()
+
+    msg = to_outbox(
+        event,
+        aggregate_id=str(event.order_id.value),
+        correlation_id=uuid4(),
+        causation_id=uuid4(),
+        tenant_id=None,
+    )
+
+    assert msg.event_type == "orders.events.order-status-changed"
+    assert msg.topic == ORDER_STATUS_CHANGED_TOPIC
+    body = msg.payload["payload"]
+    assert body["orderId"] == str(event.order_id.value)
+    assert body["fromStatus"] == "new"
+    assert body["toStatus"] == "shipped"
+    assert body["changedBy"] == {
+        "role": "seller",
+        "id": str(event.changed_by_id),
+    }
+    assert body["reason"] == "seller_shipped"
+    assert body["version"] == 2
+
+    schema: dict[str, Any] = json.loads(
+        (
+            EVENTS_DIR / "orders.events.order-status-changed.v1.schema.json"
+        ).read_text(encoding="utf-8")
+    )
+    common: dict[str, Any] = json.loads(
+        (EVENTS_DIR / "common.schema.json").read_text(encoding="utf-8")
+    )
+    from referencing import Registry, Resource
+
+    registry = Registry().with_resource(
+        "https://python-ee.local/contracts/events/common.schema.json",
+        Resource.from_contents(common),
+    )
+    jsonschema.Draft202012Validator(schema, registry=registry).validate(body)
 
 
 def test_to_outbox_unknown_event_raises() -> None:

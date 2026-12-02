@@ -192,7 +192,8 @@ async def test_upgrade_head_creates_checkout_columns(
         "total_currency",
     } <= order_columns
     assert "name" in item_columns
-    assert await _revision(migration_engine) == "0003"
+    assert "version" in order_columns
+    assert await _revision(migration_engine) == "0004"
 
 
 async def test_downgrade_to_0002_and_upgrade_back(
@@ -209,7 +210,7 @@ async def test_downgrade_to_0002_and_upgrade_back(
 
     await _run_alembic("upgrade", "head")
 
-    assert await _revision(migration_engine) == "0003"
+    assert await _revision(migration_engine) == "0004"
     order_columns = await _columns(migration_engine, "orders")
     assert {"delivery_address", "recipient", "total_amount"} <= order_columns
     assert "name" in await _columns(migration_engine, "order_items")

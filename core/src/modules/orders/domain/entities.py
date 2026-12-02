@@ -7,6 +7,7 @@ from modules.orders.domain.events import (
     OrderPlaced,
     OrderPlacedItem,
     OrderShipped,
+    OrderStatusChanged,
 )
 from modules.orders.domain.exceptions import (
     AccessDeniedError,
@@ -81,6 +82,7 @@ class Order(AggregateRoot[OrderId]):
         comment: str | None = None,
         shipped_at: datetime | None = None,
         tenant_id: str | None = None,
+        version: int = 1,
     ) -> None:
         super().__init__()
         self.id = id
@@ -93,6 +95,7 @@ class Order(AggregateRoot[OrderId]):
         self.comment = comment
         self.shipped_at = shipped_at
         self.tenant_id = tenant_id
+        self.version = version
 
     @classmethod
     def create(
@@ -124,6 +127,7 @@ class Order(AggregateRoot[OrderId]):
             recipient=recipient,
             comment=comment,
             tenant_id=tenant_id,
+            version=1,
         )
         order._record(
             OrderPlaced(
@@ -179,9 +183,17 @@ class Order(AggregateRoot[OrderId]):
                 f"seller {seller_id} has no pending items in order {self.id}"
             )
 
+        from_status = self.status
         now = datetime.now(UTC)
         for item in pending:
             item.mark_shipped()
+
+        if all(i.shipped for i in self.items):
+            self.status = OrderStatus.SHIPPED
+            self.shipped_at = now
+        else:
+            self.status = OrderStatus.PARTIALLY_SHIPPED
+        self.version += 1
 
         self._record(
             OrderShipped(
@@ -191,11 +203,20 @@ class Order(AggregateRoot[OrderId]):
                 seller_id=seller_id,
                 shipped_item_ids=tuple(i.product_id for i in pending),
                 shipped_at=now,
+                order_status=self.status,
             )
         )
-
-        if all(i.shipped for i in self.items):
-            self.status = OrderStatus.SHIPPED
-            self.shipped_at = now
-        else:
-            self.status = OrderStatus.PARTIALLY_SHIPPED
+        self._record(
+            OrderStatusChanged(
+                event_type="orders.events.order-status-changed",
+                occurred_at=now,
+                order_id=self.id,
+                from_status=from_status,
+                to_status=self.status,
+                changed_at=now,
+                changed_by_role="seller",
+                changed_by_id=seller_id.value,
+                reason="seller_shipped",
+                version=self.version,
+            )
+        )

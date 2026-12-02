@@ -40,6 +40,7 @@ class OrderModel(Base):
     comment: Mapped[str | None] = mapped_column(String(1000), nullable=True)
     total_amount: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False)
     total_currency: Mapped[str] = mapped_column(String(3), nullable=False)
+    version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
 
     items: Mapped[list[OrderItemModel]] = relationship(
         back_populates="order",

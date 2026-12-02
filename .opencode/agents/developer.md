@@ -1,7 +1,7 @@
 ---
 description: "Разработчик: реализует код по спецификациям архитектора"
 model: "opencode/deepseek-v4.1-flash-free"
-mode: "primary"
+mode: "all"
 temperature: 0.1
 ---
 

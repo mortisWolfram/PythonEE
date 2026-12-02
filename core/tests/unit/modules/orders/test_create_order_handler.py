@@ -70,11 +70,17 @@ class _FakeOrderRepository(OrderRepository):
     async def get(self, id: OrderId) -> Order | None:
         return self._s.orders.get(id.value)
 
+    async def get_for_update(self, id: OrderId) -> Order | None:
+        return self._s.orders.get(id.value)
+
     async def get_or_raise(self, id: OrderId) -> Order:
         order = await self.get(id)
         if order is None:
             raise LookupError(str(id.value))
         return order
+
+    async def list_page(self, **kwargs: object) -> tuple[list[Order], int]:
+        return [], 0
 
 
 class _FakeOutboxRepository(OutboxRepository):

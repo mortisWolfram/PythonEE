@@ -31,6 +31,10 @@ from modules.orders.application.handlers import (
     CreateOrderHandler,
     ShipOrderHandler,
 )
+from modules.orders.application.query_handlers import (
+    GetOrderHandler,
+    ListOrdersHandler,
+)
 from modules.orders.infrastructure.catalog_adapter import CatalogProductAdapter
 from modules.orders.infrastructure.unit_of_work import (
     SQLAlchemyOrderUnitOfWork,
@@ -68,6 +72,8 @@ class Container:
         consumers: list[KafkaConsumer],
         list_products: ListProductsHandler,
         get_product: GetProductHandler,
+        list_orders: ListOrdersHandler,
+        get_order: GetOrderHandler,
     ) -> None:
         self._settings = settings
         self._engine = engine
@@ -77,6 +83,8 @@ class Container:
         self._consumers = consumers
         self._list_products = list_products
         self._get_product = get_product
+        self._list_orders = list_orders
+        self._get_order = get_order
         self._stop_event = asyncio.Event()
         self._tasks: list[asyncio.Task[None]] = []
         self._started = False
@@ -96,6 +104,14 @@ class Container:
     @property
     def get_product(self) -> GetProductHandler:
         return self._get_product
+
+    @property
+    def list_orders(self) -> ListOrdersHandler:
+        return self._list_orders
+
+    @property
+    def get_order(self) -> GetOrderHandler:
+        return self._get_order
 
     async def start(self) -> None:
         if self._started:
@@ -174,6 +190,8 @@ def build_container(
     create_product_handler = CreateProductHandler(catalog_uow_factory)
     list_products_handler = ListProductsHandler(catalog_uow_factory)
     get_product_handler = GetProductHandler(catalog_uow_factory)
+    list_orders_handler = ListOrdersHandler(order_uow_factory)
+    get_order_handler = GetOrderHandler(order_uow_factory)
 
     consumers: list[KafkaConsumer] = [
         build_orders_create_consumer(
@@ -223,4 +241,6 @@ def build_container(
         consumers=consumers,
         list_products=list_products_handler,
         get_product=get_product_handler,
+        list_orders=list_orders_handler,
+        get_order=get_order_handler,
     )

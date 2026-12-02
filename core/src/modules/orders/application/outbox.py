@@ -6,7 +6,8 @@ from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from modules.orders.domain.events import OrderPlaced, OrderShipped
+from modules.orders.application.status_mapping import to_wire
+from modules.orders.domain.events import OrderPlaced, OrderShipped, OrderStatusChanged
 from modules.orders.domain.value_objects import Money
 from shared.domain.event import DomainEvent
 from shared.kafka.envelope import EventEnvelope
@@ -14,12 +15,14 @@ from shared.outbox.model import OutboxMessage
 
 ORDER_PLACED_TOPIC = "orders.events.order-placed.v1"
 ORDER_SHIPPED_TOPIC = "orders.events.order-shipped.v1"
+ORDER_STATUS_CHANGED_TOPIC = "orders.events.order-status-changed.v1"
 
 PRODUCER_NAME = "core.orders"
 
 _EVENT_TOPIC_BY_TYPE: dict[str, str] = {
     "orders.events.order-placed": ORDER_PLACED_TOPIC,
     "orders.events.order-shipped": ORDER_SHIPPED_TOPIC,
+    "orders.events.order-status-changed": ORDER_STATUS_CHANGED_TOPIC,
 }
 
 
@@ -74,6 +77,26 @@ class _OrderShippedPayloadDTO(BaseModel):
     seller_id: str = Field(alias="sellerId")
     shipped_item_ids: list[str] = Field(alias="shippedItemIds")
     shipped_at: datetime = Field(alias="shippedAt")
+    order_status: str = Field(alias="orderStatus")
+
+
+class _ChangedByDTO(BaseModel):
+    model_config = ConfigDict(frozen=True, populate_by_name=True)
+
+    role: str
+    id: str
+
+
+class _OrderStatusChangedPayloadDTO(BaseModel):
+    model_config = ConfigDict(frozen=True, populate_by_name=True)
+
+    order_id: str = Field(alias="orderId")
+    from_status: str = Field(alias="fromStatus")
+    to_status: str = Field(alias="toStatus")
+    changed_at: datetime = Field(alias="changedAt")
+    changed_by: _ChangedByDTO = Field(alias="changedBy")
+    reason: str = Field(max_length=64)
+    version: int = Field(ge=1)
 
 
 def _payload_for(event: DomainEvent) -> dict[str, Any]:
@@ -105,8 +128,24 @@ def _payload_for(event: DomainEvent) -> dict[str, Any]:
             seller_id=str(event.seller_id.value),
             shipped_item_ids=[str(p.value) for p in event.shipped_item_ids],
             shipped_at=event.shipped_at,
+            order_status=to_wire(event.order_status),
         )
         return dto2.model_dump(by_alias=True, mode="json")
+
+    if isinstance(event, OrderStatusChanged):
+        dto3 = _OrderStatusChangedPayloadDTO(
+            order_id=str(event.order_id.value),
+            from_status=to_wire(event.from_status),
+            to_status=to_wire(event.to_status),
+            changed_at=event.changed_at,
+            changed_by=_ChangedByDTO(
+                role=event.changed_by_role,
+                id=str(event.changed_by_id),
+            ),
+            reason=event.reason,
+            version=event.version,
+        )
+        return dto3.model_dump(by_alias=True, mode="json")
 
     raise ValueError(f"unsupported event type: {type(event).__name__}")
 

@@ -1,7 +1,7 @@
 ---
 description: "Frontend: React + Vite + TS, три SPA (customer, seller, courier) по bff-openapi.yaml"
 model: "opencode/mimo-v2.6-flash-free"
-mode: "primary"
+mode: "all"
 temperature: 0.05
 ---
 

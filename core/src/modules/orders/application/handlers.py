@@ -175,7 +175,7 @@ class ShipOrderHandler(CommandHandler[ShipOrder]):
 
     async def handle(self, command: ShipOrder) -> None:
         async with self._uow_factory() as uow:
-            order = await uow.orders.get(OrderId(command.order_id))
+            order = await uow.orders.get_for_update(OrderId(command.order_id))
             if order is None:
                 raise OrderNotFoundError(str(command.order_id))
 
