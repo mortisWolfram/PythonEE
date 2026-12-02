@@ -16,6 +16,7 @@ from uuid import uuid4
 
 import jsonschema
 import pytest
+import yaml
 from fastapi.testclient import TestClient
 from referencing import Registry, Resource
 from test_orders import (
@@ -228,3 +229,104 @@ def test_101_items_are_rejected_without_publishing(
     assert response.status_code == 422
     assert producer.sent == []
     assert core.calls == []
+
+
+# ---------------------------------------------------------------------------
+# OpenAPI-driven validation (doc/contracts/bff-openapi.yaml)
+# ---------------------------------------------------------------------------
+
+OPENAPI_PATH = (
+    Path(__file__).resolve().parents[3] / "doc" / "contracts" / "bff-openapi.yaml"
+)
+
+
+def _openapi_document() -> dict[str, Any]:
+    return yaml.safe_load(OPENAPI_PATH.read_text(encoding="utf-8"))
+
+
+def _openapi_validator(schema_name: str) -> jsonschema.Draft202012Validator:
+    """Build a JSON Schema validator for one ``components.schemas`` entry.
+
+    OpenAPI 3.1 schema objects are plain JSON Schema 2020-12, so the whole
+    ``components`` section is attached as the resolution root and the local
+    ``#/components/schemas/...`` refs resolve against it.
+    """
+    document = _openapi_document()
+    root: dict[str, Any] = {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "components": document["components"],
+        "$ref": f"#/components/schemas/{schema_name}",
+    }
+    return jsonschema.Draft202012Validator(root)
+
+
+def test_order_accepted_response_matches_openapi(
+    install_runtime: Callable[..., None],
+) -> None:
+    core = FakeCore({PRODUCT_ID: _catalog_item(PRODUCT_ID)})
+    producer = FakeProducer()
+    install_runtime(core=core, producer=producer)
+
+    response = TestClient(app).post(
+        "/customer/orders", headers=HEADERS, json=_body(comment="Позвонить за час")
+    )
+
+    assert response.status_code == 202
+    body = response.json()
+    _openapi_validator("OrderAccepted").validate(body)
+    assert body["status"] == "new"
+    assert body["statusUrl"] == f"/customer/orders/{body['orderId']}"
+
+
+def test_request_body_matches_openapi_create_order_request(
+    install_runtime: Callable[..., None],
+) -> None:
+    """The exact body the contract allows is also accepted by the BFF."""
+    body = _body(comment="Позвонить за час")
+    _openapi_validator("CreateOrderRequest").validate(body)
+
+    core = FakeCore({PRODUCT_ID: _catalog_item(PRODUCT_ID)})
+    producer = FakeProducer()
+    install_runtime(core=core, producer=producer)
+
+    response = TestClient(app).post("/customer/orders", headers=HEADERS, json=body)
+
+    assert response.status_code == 202
+    # The contract-legal body is also the body the BFF actually publishes.
+    assert [sent["topic"] for sent in producer.sent] == ["orders.commands.create.v1"]
+
+
+def test_openapi_request_forbids_customer_id_in_body() -> None:
+    """``customerId`` is not part of the contract (extra=forbid)."""
+    with pytest.raises(jsonschema.ValidationError):
+        _openapi_validator("CreateOrderRequest").validate(
+            {**_body(), "customerId": str(uuid4())}
+        )
+
+
+def test_openapi_order_accepted_is_strict() -> None:
+    validator = _openapi_validator("OrderAccepted")
+    base = {
+        "orderId": str(uuid4()),
+        "status": "new",
+        "statusUrl": "/customer/orders/6f6f6f6f-6f6f-4f6f-8f6f-6f6f6f6f6f6f",
+    }
+    validator.validate(base)
+
+    with pytest.raises(jsonschema.ValidationError):
+        validator.validate({**base, "status": "accepted"})  # status is const: new
+
+    with pytest.raises(jsonschema.ValidationError):
+        validator.validate({**base, "unexpected": True})  # additionalProperties
+
+
+def test_openapi_documents_both_400_and_422_for_idempotency_key() -> None:
+    """Documented statuses of POST /customer/orders.
+
+    The BFF answers ``400`` when ``Idempotency-Key`` is absent; the spec text
+    of Phase 3 mentions ``422``. Both are declared in the OpenAPI contract, so
+    this pins the *documented* behaviour without changing production code.
+    """
+    operation = _openapi_document()["paths"]["/customer/orders"]["post"]
+    assert "400" in operation["responses"]
+    assert "422" in operation["responses"]

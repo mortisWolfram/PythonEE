@@ -99,6 +99,54 @@ def test_create_emits_order_placed() -> None:
     assert placed.comment is None
 
 
+def test_create_placed_event_snapshots_every_item() -> None:
+    """One ``OrderPlaced`` per order, carrying an immutable line snapshot.
+
+    The event must repeat name / quantity / price / seller of *each* line as
+    it was at checkout — the outbox mapper serialises exactly this tuple, so
+    a later catalog rename or a ``ship()`` must not be observable here.
+    """
+    seller_a, seller_b = SellerId(uuid4()), SellerId(uuid4())
+    order = Order.create(
+        order_id=OrderId.generate(),
+        customer_id=CustomerId(uuid4()),
+        items=[
+            _item(seller_a, name="Widget", quantity=2, unit_price="100.00"),
+            _item(seller_b, name="Гаджет", quantity=3, unit_price="50.00"),
+        ],
+        delivery_address=_address(),
+        recipient=_recipient(),
+    )
+
+    events = order.pull_events()
+    assert len(events) == 1
+    (placed,) = events
+    assert isinstance(placed, OrderPlaced)
+
+    assert len(placed.items) == 2
+    assert [i.name for i in placed.items] == [
+        ProductName("Widget"),
+        ProductName("Гаджет"),
+    ]
+    assert [i.quantity for i in placed.items] == [2, 3]
+    assert [i.unit_price for i in placed.items] == [
+        Money.of("100.00"),
+        Money.of("50.00"),
+    ]
+    assert [i.seller_id for i in placed.items] == [seller_a, seller_b]
+    assert [i.product_id for i in placed.items] == [
+        order.items[0].product_id,
+        order.items[1].product_id,
+    ]
+    assert placed.total_amount == Money.of("350.00")
+
+    # Mutating the aggregate after the fact must not leak into the event.
+    order.items[0].mark_shipped()
+    order.items[0].name = ProductName("Переименовано")
+    assert placed.items[0].quantity == 2
+    assert placed.items[0].name == ProductName("Widget")
+
+
 def test_create_keeps_events_snapshot_of_delivery_and_comment() -> None:
     address = _address()
     recipient = _recipient()
