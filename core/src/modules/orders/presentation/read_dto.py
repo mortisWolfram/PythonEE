@@ -106,7 +106,12 @@ class SellerOrderItemDTO(BaseModel):
 
 
 class SellerOrderDTO(BaseModel):
-    """Seller view: own items only, no customer PII and no order total."""
+    """Seller view: own items only, no customer PII and no order total.
+
+    ``shippedAt`` is order-level: it is set when the order's items are
+    shipped. Per-seller shipment timestamps are deferred to Phase 5; the
+    per-item ``shipped`` flag is the only per-seller signal in this phase.
+    """
 
     model_config = ConfigDict(frozen=True, populate_by_name=True)
 

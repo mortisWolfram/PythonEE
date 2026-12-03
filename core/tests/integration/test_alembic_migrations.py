@@ -3,12 +3,15 @@
 Covers, on a dedicated empty schema inside the shared Postgres testcontainer:
 
 1. ``alembic upgrade head`` creates every checkout column;
-2. ``downgrade 0002`` + ``upgrade head`` round-trips cleanly;
+2. ``downgrade 0003`` / ``downgrade 0002`` + ``upgrade head`` round-trips
+   cleanly (including dropping/restoring the ``0004`` ``version`` column);
 3. the ``0003`` backfill of legacy ``orders`` / ``order_items`` rows written
    against the pre-checkout (``0002``) schema: sentinel ``delivery_address`` /
    ``recipient`` that validate against ``common.schema.json``,
    ``order_items.name = 'unknown'``, ``total_amount = SUM(...)``,
-   ``total_currency = 'RUB'``.
+   ``total_currency = 'RUB'``;
+4. the ``0004`` backfill of ``orders.version``: ``1`` for ``created``,
+   ``2`` for ``shipped``.
 """
 
 from __future__ import annotations
@@ -200,6 +203,13 @@ async def test_downgrade_to_0002_and_upgrade_back(
     migration_engine: AsyncEngine,
 ) -> None:
     await _run_alembic("upgrade", "head")
+
+    # 0004 adds ``orders.version``; downgrading to 0003 must drop it again.
+    await _run_alembic("downgrade", "0003")
+
+    assert await _revision(migration_engine) == "0003"
+    assert "version" not in await _columns(migration_engine, "orders")
+
     await _run_alembic("downgrade", "0002")
 
     assert await _revision(migration_engine) == "0002"
@@ -214,6 +224,56 @@ async def test_downgrade_to_0002_and_upgrade_back(
     order_columns = await _columns(migration_engine, "orders")
     assert {"delivery_address", "recipient", "total_amount"} <= order_columns
     assert "name" in await _columns(migration_engine, "order_items")
+    # ``version`` is re-created by migration 0004.
+    assert "version" in order_columns
+
+
+async def test_0004_backfills_version(migration_engine: AsyncEngine) -> None:
+    """0004 backfills ``orders.version``: 1 for ``created``, 2 for ``shipped``."""
+    await _run_alembic("upgrade", "0003")
+
+    # ``version`` does not exist yet before migration 0004.
+    assert "version" not in await _columns(migration_engine, "orders")
+
+    created_order = uuid4()
+    shipped_order = uuid4()
+    customer = uuid4()
+    product = uuid4()
+
+    # ``_insert_legacy_order`` hardcodes status 'created' (0002 default).
+    await _insert_legacy_order(
+        migration_engine,
+        order_id=created_order,
+        customer_id=customer,
+        items=[(product, 1, "100.00")],
+    )
+    await _insert_legacy_order(
+        migration_engine,
+        order_id=shipped_order,
+        customer_id=customer,
+        items=[(product, 1, "100.00")],
+    )
+    # Model an already-shipped order: 0004 is the one bumping its version.
+    async with migration_engine.begin() as conn:
+        await conn.execute(
+            text("UPDATE orders SET status = 'shipped' WHERE id = :id").bindparams(
+                bindparam("id", type_=sa.Uuid)
+            ),
+            {"id": shipped_order},
+        )
+
+    await _run_alembic("upgrade", "head")
+
+    assert await _revision(migration_engine) == "0004"
+
+    async with migration_engine.connect() as conn:
+        rows = (
+            await conn.execute(text("SELECT id, status, version FROM orders"))
+        ).all()
+
+    versions = {row.id: row.version for row in rows}
+    assert versions[created_order] == 1
+    assert versions[shipped_order] == 2
 
 
 async def test_0003_backfills_legacy_rows(migration_engine: AsyncEngine) -> None:

@@ -65,6 +65,12 @@ def _upstream_problem(exc: ProblemError) -> ProblemError:
 
     ``403``/``404`` and ``504`` keep their meaning; any other core 5xx becomes
     ``503``; everything else (unexpected 4xx, malformed upstream) is ``502``.
+
+    ``401`` is deliberately not passed through: the BFF is the authentication
+    boundary, so a missing/invalid gateway identity is already answered with
+    ``401`` by ``require_capability``. An upstream ``401`` therefore means the
+    BFF->core identity forwarding is broken (a server-side fault), which is a
+    ``502``, not a client authentication error.
     """
     if exc.status in {403, 404, 504}:
         return exc
@@ -74,6 +80,7 @@ def _upstream_problem(exc: ProblemError) -> ProblemError:
             "Service Unavailable",
             detail="core read API is unavailable",
         )
+    # Includes upstream 401: see the docstring.
     return ProblemError(
         502,
         "Bad Gateway",

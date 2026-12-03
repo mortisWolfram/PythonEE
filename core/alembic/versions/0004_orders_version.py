@@ -22,8 +22,10 @@ def upgrade() -> None:
         "orders",
         sa.Column("version", sa.Integer(), nullable=False, server_default=sa.text("1")),
     )
-    # Orders that already moved past creation get the version they were at
-    # after their first successful transition.
+    # Approximate backfill: every order that moved past creation gets version 2.
+    # A historical multi-seller order that was shipped more than once would
+    # really be at version 3+, but transition history is not persisted here.
+    # An exact recomputation (from outbox/events) is out of scope for now.
     op.execute(
         "UPDATE orders SET version = 2 "
         "WHERE status IN ('partially_shipped', 'shipped')"

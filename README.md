@@ -78,6 +78,13 @@ cd clients/customer-bff
 uv run uvicorn customer_bff.main:app --reload --port 8001
 ```
 
+## seller-bff (Phase 4)
+
+- `GET /seller/orders` — список своих заказов;
+- `GET /seller/orders/{orderId}` — один заказ без PII;
+- `POST /seller/orders/{orderId}/ship` — `202`, обязательный `Idempotency-Key`,
+  публикует `orders.commands.ship.v1`.
+
 ## Задачи
 
 `Makefile` (Linux/macOS/WSL) и `tasks.ps1` (Windows) повторяют друг друга:
@@ -109,6 +116,12 @@ uv run pytest core/tests -m integration -v       # testcontainers
 uv run pytest core/tests -m e2e -v               # полный сценарий
 uv run python scripts/check_contracts.py         # контракты + топики
 ```
+
+## Известные ограничения MVP
+
+- `X-Tenant-Id` приходит от клиента (auth-stub, не подписан).
+- `GET /api/v1/orders/{orderId}/status` отложен до Phase 5 (SSE).
+- `shippedAt` в `SellerOrder` — уровень заказа, per-seller timestamps — Phase 5.
 
 ## Документация
 

@@ -23,6 +23,24 @@ end-to-end. Клиенты (`clients/`, `packages/bff-kit`) и delivery — Phas
 
 ---
 
+## HTTP read-only API
+
+Внутренний read-only API для BFF (контракт — `doc/contracts/`, идентичность
+приходит заголовками `X-User-Id` / `X-User-Role` / `X-Tenant-Id`):
+
+- `GET /api/v1/orders` — список заказов, scope по роли (`customer` — свои
+  заказы, `seller` — заказы со своими позициями), фильтр `status`
+  (`new`/`partially_shipped`/`shipped`/`delivered`), пагинация
+  `page`/`pageSize`. Статус `delivered` в этой фазе всегда даёт пустую
+  страницу.
+- `GET /api/v1/orders/{orderId}` — один заказ; seller видит только свои
+  позиции и не видит PII; courier → `403`.
+
+Явно переданный `customerId`/`sellerId` должен совпадать с аутентифицированной
+идентичностью, иначе — `403`; фактический фильтр всё равно берётся из identity.
+
+---
+
 ## Требования
 
 - Docker + Docker Compose (с Linux-движком для testcontainers)

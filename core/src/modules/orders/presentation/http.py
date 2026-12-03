@@ -76,6 +76,21 @@ async def list_orders(
 ) -> OrderPageDTO | SellerOrderPageDTO:
     """Paginated order list scoped to the caller's own orders."""
     _ensure_order_role(identity)
+    # Contract (core-read-api §2.3): an explicitly passed scope must match the
+    # authenticated identity. The actual filter is still forced from identity
+    # in the handler; this only rejects contradictory input.
+    if customer_id is not None and customer_id != identity.user_id:
+        raise ProblemError(
+            403,
+            "Forbidden",
+            detail="customerId does not match the authenticated user",
+        )
+    if seller_id is not None and seller_id != identity.user_id:
+        raise ProblemError(
+            403,
+            "Forbidden",
+            detail="sellerId does not match the authenticated user",
+        )
     actor = _actor(identity)
     order_page = await _handlers(request).list_orders.handle(
         ListOrders(
