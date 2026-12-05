@@ -1,3 +1,4 @@
+from datetime import UTC, datetime
 from uuid import uuid4
 
 import pytest
@@ -6,6 +7,7 @@ from modules.orders.domain.entities import Order, OrderItem
 from modules.orders.domain.events import OrderPlaced, OrderShipped, OrderStatusChanged
 from modules.orders.domain.exceptions import (
     AccessDeniedError,
+    CannotDeliverOrderError,
     CannotShipOrderError,
     EmptyOrderError,
 )
@@ -287,6 +289,95 @@ def test_ship_unknown_seller_raises() -> None:
     order = _order()
     with pytest.raises(AccessDeniedError):
         order.ship(SellerId(uuid4()))
+
+
+def test_new_order_has_no_delivered_at() -> None:
+    order = _order()
+    assert order.delivered_at is None
+
+
+def test_deliver_shipped_order_transitions_and_emits_event() -> None:
+    order = _order()
+    (seller,) = order.sellers()
+    order.pull_events()
+    order.ship(seller)
+    order.pull_events()
+
+    courier_id = uuid4()
+    delivered_at = datetime.now(UTC)
+
+    result = order.deliver(courier_id, delivered_at)
+
+    assert result is True
+    assert order.status is OrderStatus.DELIVERED
+    assert order.delivered_at == delivered_at
+    assert order.version == 3
+
+    (changed,) = order.pull_events()
+    assert isinstance(changed, OrderStatusChanged)
+    assert changed.event_type == "orders.events.order-status-changed"
+    assert changed.occurred_at == delivered_at
+    assert changed.changed_at == delivered_at
+    assert changed.from_status is OrderStatus.SHIPPED
+    assert changed.to_status is OrderStatus.DELIVERED
+    assert changed.changed_by_role == "courier"
+    assert changed.changed_by_id == courier_id
+    assert changed.reason == "delivery_completed"
+    assert changed.version == 3
+
+
+def test_deliver_twice_is_idempotent_noop() -> None:
+    order = _order()
+    (seller,) = order.sellers()
+    order.pull_events()
+    order.ship(seller)
+    order.pull_events()
+
+    delivered_at = datetime.now(UTC)
+    assert order.deliver(uuid4(), delivered_at) is True
+    order.pull_events()
+
+    assert order.deliver(uuid4(), datetime.now(UTC)) is False
+    assert order.status is OrderStatus.DELIVERED
+    assert order.delivered_at == delivered_at
+    assert order.version == 3
+    assert order.pull_events() == []
+
+
+def test_deliver_created_order_raises() -> None:
+    order = _order()
+    with pytest.raises(CannotDeliverOrderError):
+        order.deliver(uuid4(), datetime.now(UTC))
+
+    assert order.status is OrderStatus.CREATED
+    assert order.delivered_at is None
+    assert order.version == 1
+
+
+def test_deliver_partially_shipped_order_raises() -> None:
+    order = _order_with_two_sellers()
+    sellers = list(order.sellers())
+    order.pull_events()
+    order.ship(sellers[0])
+    assert order.status is OrderStatus.PARTIALLY_SHIPPED
+
+    with pytest.raises(CannotDeliverOrderError):
+        order.deliver(uuid4(), datetime.now(UTC))
+
+    assert order.status is OrderStatus.PARTIALLY_SHIPPED
+    assert order.delivered_at is None
+
+
+def test_ship_after_delivered_raises() -> None:
+    order = _order()
+    (seller,) = order.sellers()
+    order.pull_events()
+    order.ship(seller)
+    order.pull_events()
+    order.deliver(uuid4(), datetime.now(UTC))
+
+    with pytest.raises(CannotShipOrderError):
+        order.ship(seller)
 
 
 def test_pull_events_clears_buffer() -> None:

@@ -213,3 +213,4 @@ class OrderStatus(StrEnum):
     CREATED = "created"
     PARTIALLY_SHIPPED = "partially_shipped"
     SHIPPED = "shipped"
+    DELIVERED = "delivered"

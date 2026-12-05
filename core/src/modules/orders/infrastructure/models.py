@@ -35,6 +35,9 @@ class OrderModel(Base):
     shipped_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    delivered_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     delivery_address: Mapped[dict[str, Any]] = mapped_column(_JSON_TYPE, nullable=False)
     recipient: Mapped[dict[str, Any]] = mapped_column(_JSON_TYPE, nullable=False)
     comment: Mapped[str | None] = mapped_column(String(1000), nullable=True)

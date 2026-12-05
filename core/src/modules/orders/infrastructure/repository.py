@@ -44,6 +44,7 @@ class SQLAlchemyOrderRepository(OrderRepository):
 
         existing.status = order.status.value
         existing.shipped_at = order.shipped_at
+        existing.delivered_at = order.delivered_at
         existing.version = order.version
 
         by_product = {i.product_id.value: i for i in order.items}
@@ -140,6 +141,7 @@ def _to_model(order: Order) -> OrderModel:
         status=order.status.value,
         created_at=order.created_at,
         shipped_at=order.shipped_at,
+        delivered_at=order.delivered_at,
         delivery_address=order.delivery_address.to_dict(),
         recipient=order.recipient.to_dict(),
         comment=order.comment,
@@ -183,6 +185,7 @@ def _to_domain(model: OrderModel) -> Order:
         recipient=Recipient.from_dict(model.recipient),
         comment=model.comment,
         shipped_at=model.shipped_at,
+        delivered_at=model.delivered_at,
         tenant_id=model.tenant_id,
         version=model.version,
     )

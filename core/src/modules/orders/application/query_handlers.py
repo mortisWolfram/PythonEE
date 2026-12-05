@@ -28,15 +28,6 @@ class ListOrdersHandler(QueryHandler[ListOrders, OrderPage]):
         status = None
         if query.status is not None:
             status = to_db_filter(query.status)
-            if status is None:
-                # ``delivered`` has no internal status in this phase: the
-                # correct answer is an empty page, not a filter-less list.
-                return OrderPage(
-                    items=[],
-                    page=query.page,
-                    page_size=query.page_size,
-                    total=0,
-                )
 
         async with self._uow_factory() as uow:
             items, total = await uow.orders.list_page(

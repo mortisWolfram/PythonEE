@@ -120,6 +120,7 @@ async def _seed_order(
     created_at: datetime | None = None,
     order_id: UUID | None = None,
     version: int = 1,
+    delivered_at: datetime | None = None,
 ) -> UUID:
     """Insert an order row directly (control over status/tenant/created_at)."""
     oid = order_id or uuid4()
@@ -140,6 +141,7 @@ async def _seed_order(
                 total_amount=total,
                 total_currency="RUB",
                 version=version,
+                delivered_at=delivered_at,
                 items=[
                     OrderItemModel(
                         id=uuid4(),
@@ -301,6 +303,13 @@ async def test_status_filters_use_wire_statuses(
         status="partially_shipped",
     )
     await _seed_order(session_factory, items=[_Line(SELLER_A)], status="shipped")
+    delivered_at = datetime(2026, 12, 4, 10, 15, tzinfo=UTC)
+    await _seed_order(
+        session_factory,
+        items=[_Line(SELLER_A)],
+        status="delivered",
+        delivered_at=delivered_at,
+    )
 
     headers = _headers()
 
@@ -331,11 +340,14 @@ async def test_status_filters_use_wire_statuses(
     assert shipped_page.json()["total"] == 1
     assert shipped_page.json()["items"][0]["status"] == "shipped"
 
-    # ``delivered`` is not implemented in this phase: an empty page, not
-    # an unfiltered list.
+    # ``delivered`` is a real status filter now.
     assert delivered_page.status_code == 200
-    assert delivered_page.json()["total"] == 0
-    assert delivered_page.json()["items"] == []
+    assert delivered_page.json()["total"] == 1
+    (delivered_order,) = delivered_page.json()["items"]
+    assert delivered_order["status"] == "delivered"
+    assert datetime.fromisoformat(
+        delivered_order["deliveredAt"].replace("Z", "+00:00")
+    ) == delivered_at
 
 
 async def test_pagination_and_ordering(

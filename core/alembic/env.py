@@ -9,6 +9,7 @@ from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import async_engine_from_config
 
 from modules.catalog.infrastructure import models as _catalog_models  # noqa: F401
+from modules.delivery.infrastructure import models as _delivery_models  # noqa: F401
 from modules.identity.infrastructure import models as _identity_models  # noqa: F401
 from modules.orders.infrastructure import models as _orders_models  # noqa: F401
 

@@ -17,7 +17,6 @@ from modules.orders.application.queries import (
     GetOrder,
     ListOrders,
     OrderActor,
-    OrderPage,
     Role,
 )
 from modules.orders.application.query_handlers import (
@@ -296,6 +295,7 @@ async def test_list_unknown_role_is_denied() -> None:
         ("new", OrderStatus.CREATED),
         ("partially_shipped", OrderStatus.PARTIALLY_SHIPPED),
         ("shipped", OrderStatus.SHIPPED),
+        ("delivered", OrderStatus.DELIVERED),
     ],
 )
 async def test_list_status_filter_maps_wire_status_to_internal(
@@ -310,18 +310,22 @@ async def test_list_status_filter_maps_wire_status_to_internal(
     assert call["status"] is expected
 
 
-async def test_list_delivered_returns_empty_page_without_touching_repository() -> None:
+async def test_list_delivered_filters_repository_and_returns_its_page() -> None:
     harness = _Harness()
-    # Would be returned if the repository were consulted for ``delivered``.
-    harness.repository.list_result = ([_order()], 1)
+    delivered = _order()
+    delivered.status = OrderStatus.DELIVERED
+    harness.repository.list_result = ([delivered], 1)
 
     page = await harness.list_handler.handle(
         ListOrders(actor=_seller_actor(), status="delivered", page=2, page_size=5)
     )
 
-    assert page == OrderPage(items=[], page=2, page_size=5, total=0)
-    assert harness.repository.list_calls == []
-    assert harness.uows == []
+    assert page.items == [delivered]
+    assert page.total == 1
+    (call,) = harness.repository.list_calls
+    assert call["status"] is OrderStatus.DELIVERED
+    assert call["page"] == 2
+    assert call["page_size"] == 5
 
 
 async def test_list_pagination_is_forwarded_and_returned() -> None:

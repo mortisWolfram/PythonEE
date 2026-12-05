@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from uuid import UUID
 
 from modules.orders.domain.events import (
     OrderPlaced,
@@ -11,6 +12,7 @@ from modules.orders.domain.events import (
 )
 from modules.orders.domain.exceptions import (
     AccessDeniedError,
+    CannotDeliverOrderError,
     CannotShipOrderError,
     EmptyOrderError,
     InvalidOrderCommentError,
@@ -81,6 +83,7 @@ class Order(AggregateRoot[OrderId]):
         recipient: Recipient,
         comment: str | None = None,
         shipped_at: datetime | None = None,
+        delivered_at: datetime | None = None,
         tenant_id: str | None = None,
         version: int = 1,
     ) -> None:
@@ -94,6 +97,7 @@ class Order(AggregateRoot[OrderId]):
         self.recipient = recipient
         self.comment = comment
         self.shipped_at = shipped_at
+        self.delivered_at = delivered_at
         self.tenant_id = tenant_id
         self.version = version
 
@@ -126,6 +130,7 @@ class Order(AggregateRoot[OrderId]):
             delivery_address=delivery_address,
             recipient=recipient,
             comment=comment,
+            delivered_at=None,
             tenant_id=tenant_id,
             version=1,
         )
@@ -176,6 +181,10 @@ class Order(AggregateRoot[OrderId]):
             raise AccessDeniedError(
                 f"seller {seller_id} has no items in order {self.id}"
             )
+        if self.status is OrderStatus.DELIVERED:
+            raise CannotShipOrderError(
+                f"order {self.id} is already delivered"
+            )
 
         pending = [i for i in self.items if i.seller_id == seller_id and not i.shipped]
         if not pending:
@@ -220,3 +229,37 @@ class Order(AggregateRoot[OrderId]):
                 version=self.version,
             )
         )
+
+    def deliver(self, courier_id: UUID, delivered_at: datetime) -> bool:
+        """Mark a shipped order as delivered (idempotent).
+
+        Returns ``False`` when the order is already delivered, so a duplicate
+        ``delivery.events.delivery-completed.v1`` delivery is a no-op.
+        Raises ``CannotDeliverOrderError`` when the order was not shipped.
+        """
+        if self.status is OrderStatus.DELIVERED:
+            return False
+        if self.status is not OrderStatus.SHIPPED:
+            raise CannotDeliverOrderError(
+                f"cannot deliver order {self.id} in status {self.status}"
+            )
+
+        self.status = OrderStatus.DELIVERED
+        self.delivered_at = delivered_at
+        self.version += 1
+
+        self._record(
+            OrderStatusChanged(
+                event_type="orders.events.order-status-changed",
+                occurred_at=delivered_at,
+                order_id=self.id,
+                from_status=OrderStatus.SHIPPED,
+                to_status=OrderStatus.DELIVERED,
+                changed_at=delivered_at,
+                changed_by_role="courier",
+                changed_by_id=courier_id,
+                reason="delivery_completed",
+                version=self.version,
+            )
+        )
+        return True

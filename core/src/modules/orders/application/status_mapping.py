@@ -13,6 +13,7 @@ _WIRE_BY_STATUS: dict[OrderStatus, str] = {
     OrderStatus.CREATED: "new",
     OrderStatus.PARTIALLY_SHIPPED: "partially_shipped",
     OrderStatus.SHIPPED: "shipped",
+    OrderStatus.DELIVERED: "delivered",
 }
 
 _STATUS_BY_WIRE: dict[str, OrderStatus] = {
@@ -28,15 +29,8 @@ def to_wire(status: OrderStatus) -> str:
         raise ValueError(f"unsupported order status: {status!r}") from exc
 
 
-def to_db_filter(wire_status: str) -> OrderStatus | None:
-    """Map a wire status filter to the internal status stored in the DB.
-
-    ``delivered`` exists in the public enum but is not implemented in this
-    phase; it maps to ``None`` so the caller can return an empty page instead
-    of matching unrelated rows.
-    """
-    if wire_status == "delivered":
-        return None
+def to_db_filter(wire_status: str) -> OrderStatus:
+    """Map a wire status filter to the internal status stored in the DB."""
     try:
         return _STATUS_BY_WIRE[wire_status]
     except KeyError as exc:

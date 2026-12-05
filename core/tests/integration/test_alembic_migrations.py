@@ -11,7 +11,10 @@ Covers, on a dedicated empty schema inside the shared Postgres testcontainer:
    ``order_items.name = 'unknown'``, ``total_amount = SUM(...)``,
    ``total_currency = 'RUB'``;
 4. the ``0004`` backfill of ``orders.version``: ``1`` for ``created``,
-   ``2`` for ``shipped``.
+   ``2`` for ``shipped``;
+5. the ``0005`` delivery schema (``deliveries``, ``order_delivery_snapshots``,
+   ``orders.delivered_at``) and its backfill: a delivery per ``shipped`` order
+   with items, none for other statuses.
 """
 
 from __future__ import annotations
@@ -19,6 +22,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 from uuid import UUID, uuid4
@@ -90,6 +94,17 @@ async def _columns(engine: AsyncEngine, table: str) -> set[str]:
     return {row[0] for row in rows}
 
 
+async def _tables(engine: AsyncEngine) -> set[str]:
+    async with engine.connect() as conn:
+        rows = await conn.execute(
+            text(
+                "SELECT table_name FROM information_schema.tables "
+                "WHERE table_schema = 'public'"
+            )
+        )
+    return {row[0] for row in rows}
+
+
 async def _revision(engine: AsyncEngine) -> str:
     async with engine.connect() as conn:
         version = await conn.execute(text("SELECT version_num FROM alembic_version"))
@@ -148,6 +163,75 @@ async def _insert_legacy_order(
             )
 
 
+async def _insert_order_0004(
+    engine: AsyncEngine,
+    *,
+    order_id: UUID,
+    customer_id: UUID,
+    status: str,
+    items: list[tuple[UUID, str, int, str]],
+) -> None:
+    """Insert a fully-populated order into the post-0003/0004 schema.
+
+    ``items`` is ``(product_id, name, quantity, unit_price)``. Used to feed the
+    ``0005`` delivery backfill, which needs valid addresses/totals.
+    """
+    total = sum(Decimal(price) * quantity for _, _, quantity, price in items)
+    shipped = status == "shipped"
+    async with engine.begin() as conn:
+        await conn.execute(
+            text(
+                "INSERT INTO orders ("
+                " id, customer_id, tenant_id, status, created_at, shipped_at, "
+                " delivery_address, recipient, comment, total_amount, "
+                " total_currency, version"
+                ") VALUES ("
+                " :id, :customer, 'tenant-1', :status, now(), :shipped_at, "
+                " :address::jsonb, :recipient::jsonb, NULL, :total, 'RUB', "
+                " :version"
+                ")"
+            ).bindparams(
+                bindparam("id", type_=sa.Uuid),
+                bindparam("customer", type_=sa.Uuid),
+            ),
+            {
+                "id": order_id,
+                "customer": customer_id,
+                "status": status,
+                "shipped_at": datetime.now(UTC) if shipped else None,
+                "address": json.dumps(_SENTINEL_ADDRESS),
+                "recipient": json.dumps(_SENTINEL_RECIPIENT),
+                "total": total,
+                "version": 2 if shipped else 1,
+            },
+        )
+        for product_id, name, quantity, unit_price in items:
+            await conn.execute(
+                text(
+                    "INSERT INTO order_items "
+                    "(id, order_id, product_id, seller_id, name, quantity, "
+                    " unit_price_amount, unit_price_currency, shipped) "
+                    "VALUES (:id, :order, :product, :seller, :name, :quantity, "
+                    ":price, 'RUB', :shipped)"
+                ).bindparams(
+                    bindparam("id", type_=sa.Uuid),
+                    bindparam("order", type_=sa.Uuid),
+                    bindparam("product", type_=sa.Uuid),
+                    bindparam("seller", type_=sa.Uuid),
+                ),
+                {
+                    "id": uuid4(),
+                    "order": order_id,
+                    "product": product_id,
+                    "seller": uuid4(),
+                    "name": name,
+                    "quantity": quantity,
+                    "price": Decimal(unit_price),
+                    "shipped": status == "shipped",
+                },
+            )
+
+
 # ---------------------------------------------------------------------------
 # fixtures
 # ---------------------------------------------------------------------------
@@ -186,6 +270,7 @@ async def test_upgrade_head_creates_checkout_columns(
 
     order_columns = await _columns(migration_engine, "orders")
     item_columns = await _columns(migration_engine, "order_items")
+    tables = await _tables(migration_engine)
 
     assert {
         "delivery_address",
@@ -193,10 +278,12 @@ async def test_upgrade_head_creates_checkout_columns(
         "comment",
         "total_amount",
         "total_currency",
+        "version",
+        "delivered_at",
     } <= order_columns
     assert "name" in item_columns
-    assert "version" in order_columns
-    assert await _revision(migration_engine) == "0004"
+    assert {"order_delivery_snapshots", "deliveries"} <= tables
+    assert await _revision(migration_engine) == "0005"
 
 
 async def test_downgrade_to_0002_and_upgrade_back(
@@ -220,17 +307,117 @@ async def test_downgrade_to_0002_and_upgrade_back(
 
     await _run_alembic("upgrade", "head")
 
-    assert await _revision(migration_engine) == "0004"
+    assert await _revision(migration_engine) == "0005"
     order_columns = await _columns(migration_engine, "orders")
     assert {"delivery_address", "recipient", "total_amount"} <= order_columns
     assert "name" in await _columns(migration_engine, "order_items")
-    # ``version`` is re-created by migration 0004.
+    # ``version`` is re-created by migration 0004, ``delivered_at`` by 0005.
     assert "version" in order_columns
+    assert "delivered_at" in order_columns
+
+
+async def test_0005_downgrade_drops_delivery_schema(
+    migration_engine: AsyncEngine,
+) -> None:
+    await _run_alembic("upgrade", "head")
+
+    await _run_alembic("downgrade", "0004")
+
+    assert await _revision(migration_engine) == "0004"
+    assert "delivered_at" not in await _columns(migration_engine, "orders")
+    tables = await _tables(migration_engine)
+    assert "deliveries" not in tables
+    assert "order_delivery_snapshots" not in tables
+
+    await _run_alembic("upgrade", "head")
+
+    assert await _revision(migration_engine) == "0005"
+    assert "delivered_at" in await _columns(migration_engine, "orders")
+    tables = await _tables(migration_engine)
+    assert {"deliveries", "order_delivery_snapshots"} <= tables
+
+
+async def test_0005_backfills_delivery_for_shipped_orders(
+    migration_engine: AsyncEngine,
+) -> None:
+    await _run_alembic("upgrade", "0004")
+
+    customer = uuid4()
+    shipped_order = uuid4()
+    created_order = uuid4()
+    empty_shipped_order = uuid4()
+    product_a, product_b = uuid4(), uuid4()
+
+    await _insert_order_0004(
+        migration_engine,
+        order_id=shipped_order,
+        customer_id=customer,
+        status="shipped",
+        items=[
+            (product_a, "Widget", 2, "100.00"),
+            (product_b, "Gadget", 1, "50.00"),
+        ],
+    )
+    await _insert_order_0004(
+        migration_engine,
+        order_id=created_order,
+        customer_id=customer,
+        status="created",
+        items=[(product_a, "Widget", 1, "100.00")],
+    )
+    # Shipped but with no items: the EXISTS guard must skip it.
+    await _insert_order_0004(
+        migration_engine,
+        order_id=empty_shipped_order,
+        customer_id=customer,
+        status="shipped",
+        items=[],
+    )
+
+    await _run_alembic("upgrade", "head")
+
+    async with migration_engine.connect() as conn:
+        rows = (
+            await conn.execute(
+                text(
+                    "SELECT order_id, tenant_id, courier_id, status, address, "
+                    "recipient, items, assignment_mode, assigned_by, version "
+                    "FROM deliveries"
+                )
+            )
+        ).all()
+
+    by_order = {row.order_id: row for row in rows}
+    assert set(by_order) == {shipped_order}
+
+    delivery = by_order[shipped_order]
+    assert delivery.tenant_id == "tenant-1"
+    assert delivery.courier_id is None
+    assert delivery.status == "pending_assignment"
+    assert delivery.address == _SENTINEL_ADDRESS
+    assert delivery.recipient == _SENTINEL_RECIPIENT
+    assert delivery.assignment_mode is None
+    assert delivery.assigned_by is None
+    assert delivery.version == 1
+    # ``jsonb_agg`` orders by the random ``order_items.id``, so compare
+    # order-insensitively.
+    assert sorted(delivery.items, key=lambda item: item["productId"]) == sorted(
+        [
+            {"productId": str(product_a), "name": "Widget", "quantity": 2},
+            {"productId": str(product_b), "name": "Gadget", "quantity": 1},
+        ],
+        key=lambda item: item["productId"],
+    )
+
+    assert created_order not in by_order
+    assert empty_shipped_order not in by_order
 
 
 async def test_0004_backfills_version(migration_engine: AsyncEngine) -> None:
     """0004 backfills ``orders.version``: 1 for ``created``, 2 for ``shipped``."""
-    await _run_alembic("upgrade", "0003")
+    # Start from the pre-checkout schema so ``_insert_legacy_order`` can omit
+    # the NOT NULL address/totals columns; 0003 backfills them on the way up.
+    await _run_alembic("upgrade", "0002")
 
     # ``version`` does not exist yet before migration 0004.
     assert "version" not in await _columns(migration_engine, "orders")
@@ -264,7 +451,7 @@ async def test_0004_backfills_version(migration_engine: AsyncEngine) -> None:
 
     await _run_alembic("upgrade", "head")
 
-    assert await _revision(migration_engine) == "0004"
+    assert await _revision(migration_engine) == "0005"
 
     async with migration_engine.connect() as conn:
         rows = (

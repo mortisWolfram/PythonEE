@@ -80,7 +80,7 @@ class OrderDTO(BaseModel):
             recipient=order.recipient.to_dict(),
             created_at=order.created_at,
             shipped_at=order.shipped_at,
-            delivered_at=None,
+            delivered_at=order.delivered_at,
             version=order.version,
         )
 
@@ -135,7 +135,7 @@ class SellerOrderDTO(BaseModel):
             ],
             created_at=order.created_at,
             shipped_at=order.shipped_at,
-            delivered_at=None,
+            delivered_at=order.delivered_at,
             version=order.version,
         )
 
