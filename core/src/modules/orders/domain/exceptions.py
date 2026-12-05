@@ -35,6 +35,10 @@ class CannotShipOrderError(OrderError):
     """Requested ship transition is not allowed from the current state."""
 
 
+class CannotDeliverOrderError(OrderError):
+    """Requested delivery-completed transition is not allowed from the current state."""
+
+
 class AccessDeniedError(OrderError):
     """Actor is not a participant of this order."""
 

@@ -51,6 +51,7 @@ _TOPICS: tuple[str, ...] = (
     "catalog.commands.create-product.v1",
     "orders.events.order-placed.v1",
     "orders.events.order-shipped.v1",
+    "orders.events.order-status-changed.v1",
 )
 
 _EVENT_WAIT_TIMEOUT_S = 10.0
@@ -109,6 +110,31 @@ async def _wait_for_event(
         if envelope.type == event_type and predicate(envelope):
             return envelope
     raise AssertionError(f"did not receive {event_type!r} within {wait_s}s")  # ← в f-string
+
+async def _wait_for_events(
+    consumer: AIOKafkaConsumer,
+    *,
+    event_types: tuple[str, ...],
+    predicate: Callable[[EventEnvelope], bool],
+    wait_s: float = _EVENT_WAIT_TIMEOUT_S,
+) -> dict[str, EventEnvelope]:
+    """Collect one envelope per requested type, ignoring the rest."""
+    found: dict[str, EventEnvelope] = {}
+    deadline = time.monotonic() + wait_s
+    while time.monotonic() < deadline and len(found) < len(event_types):
+        remaining = max(deadline - time.monotonic(), 0.1)
+        try:
+            msg = await asyncio.wait_for(consumer.getone(), timeout=remaining)
+        except TimeoutError:
+            break
+        envelope = _serializer.deserialize(msg.value)
+        if envelope.type in event_types and predicate(envelope):
+            found[envelope.type] = envelope
+    missing = sorted(set(event_types) - set(found))
+    if missing:
+        raise AssertionError(f"did not receive {missing} within {wait_s}s")
+    return found
+
 
 async def _drain(
     consumer: AIOKafkaConsumer,
@@ -277,6 +303,7 @@ async def reader(
     consumer = AIOKafkaConsumer(
         "orders.events.order-placed.v1",
         "orders.events.order-shipped.v1",
+        "orders.events.order-status-changed.v1",
         bootstrap_servers=settings.kafka_bootstrap_servers,
         group_id=f"e2e-reader-{uuid4()}",
         enable_auto_commit=True,
@@ -429,13 +456,25 @@ async def test_order_flow_end_to_end(
             "sellerId": str(seller_id),
         },
     )
-    shipped = await _wait_for_event(
+    ship_events = await _wait_for_events(
         reader,
-        event_type="orders.events.order-shipped",
+        event_types=(
+            "orders.events.order-shipped",
+            "orders.events.order-status-changed",
+        ),
         predicate=lambda e: e.payload["orderId"] == str(order_id),
     )
+    shipped = ship_events["orders.events.order-shipped"]
     assert shipped.causation_id == ship_msg.message_id
     assert shipped.correlation_id == ship_msg.correlation_id
+    assert shipped.payload["orderStatus"] == "shipped"
+
+    changed = ship_events["orders.events.order-status-changed"]
+    assert changed.causation_id == ship_msg.message_id
+    assert changed.correlation_id == ship_msg.correlation_id
+    assert changed.payload["fromStatus"] == "new"
+    assert changed.payload["toStatus"] == "shipped"
+    assert changed.payload["version"] == 2
     async with container.session_factory() as session:
         order_row = (
             await session.execute(
@@ -444,6 +483,7 @@ async def test_order_flow_end_to_end(
         ).scalar_one()
     assert order_row.status == "shipped"
     assert order_row.shipped_at is not None
+    assert order_row.version == 2
 
     # ---- step 7: double-ship with a *new* messageId -> CannotShipOrderError
     await _publish_command(

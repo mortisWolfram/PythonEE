@@ -90,8 +90,6 @@ class KafkaConsumer:
                 except asyncio.CancelledError:
                     return
                 except Exception:
-                    if self._stopped:
-                        return
                     log.exception("kafka_consumer_getone_failed")
                     continue
 

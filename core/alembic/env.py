@@ -8,16 +8,15 @@ from sqlalchemy import pool
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import async_engine_from_config
 
-from shared.persistence.base import Base
-
-from shared.persistence.base import Base
+from modules.catalog.infrastructure import models as _catalog_models  # noqa: F401
+from modules.delivery.infrastructure import models as _delivery_models  # noqa: F401
+from modules.identity.infrastructure import models as _identity_models  # noqa: F401
+from modules.orders.infrastructure import models as _orders_models  # noqa: F401
 
 # Register models on Base.metadata so autogenerate/upgrade see them.
 from shared.idempotency import model as _idempotency_models  # noqa: F401
 from shared.outbox import model as _outbox_models  # noqa: F401
-from modules.orders.infrastructure import models as _orders_models  # noqa: F401
-from modules.identity.infrastructure import models as _identity_models  # noqa: F401
-from modules.catalog.infrastructure import models as _catalog_models  # noqa: F401
+from shared.persistence.base import Base
 
 config = context.config
 

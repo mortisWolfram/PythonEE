@@ -552,8 +552,12 @@ def test_customer_id_in_body_is_rejected(
 def test_manifest_declares_order_create_capability() -> None:
     manifest = app.state.manifest
     assert "orders.order.create" in manifest.capabilities
-    assert not any(capability.startswith("cart.") for capability in manifest.capabilities)
-    assert manifest.produces_topics == {"orders.commands.create.v1"}
+    assert not any(
+        capability.startswith("cart.") for capability in manifest.capabilities
+    )
+    assert [binding.topic for binding in manifest.kafka.produces] == [
+        "orders.commands.create.v1"
+    ]
 
 
 # --- idempotency -----------------------------------------------------------

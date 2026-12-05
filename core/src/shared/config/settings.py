@@ -21,6 +21,8 @@ class Settings(BaseSettings):
     schema_registry_url: str | None = None
     log_level: str = "INFO"
     outbox_poll_interval_ms: int = 500
+    delivery_assignment_interval_s: float = 30.0
+    delivery_assignment_batch_size: int = 100
 
 
 @cache
