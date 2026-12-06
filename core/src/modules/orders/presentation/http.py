@@ -15,6 +15,7 @@ from modules.orders.domain.value_objects import SellerId
 from modules.orders.presentation.read_dto import (
     OrderDTO,
     OrderPageDTO,
+    OrderStatusDTO,
     SellerOrderDTO,
     SellerOrderPageDTO,
 )
@@ -131,3 +132,26 @@ async def get_order(
     if identity.role == "seller":
         return SellerOrderDTO.from_order(order, SellerId(identity.user_id))
     return OrderDTO.from_order(order)
+
+
+@router.get("/orders/{orderId}/status", response_model=OrderStatusDTO)
+async def get_order_status(
+    request: Request,
+    order_id: Annotated[UUID, Path(alias="orderId")],
+    identity: Annotated[Identity, Depends(get_identity)],
+) -> OrderStatusDTO:
+    """Lightweight order snapshot for the SSE handshake (§2.5)."""
+    _ensure_order_role(identity)
+    try:
+        order = await _handlers(request).get_order.handle(
+            GetOrder(actor=_actor(identity), order_id=order_id)
+        )
+    except OrderNotFoundError as exc:
+        raise ProblemError(404, "Not Found", detail="order not found") from exc
+    except AccessDeniedError as exc:
+        raise ProblemError(
+            403,
+            "Forbidden",
+            detail="order is not accessible to the current user",
+        ) from exc
+    return OrderStatusDTO.from_order(order)

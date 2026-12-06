@@ -71,8 +71,11 @@ class SQLAlchemyDeliveryProjectionRepository(DeliveryProjectionRepository):
                 "recipient": func.coalesce(
                     excluded.recipient, OrderDeliverySnapshotModel.recipient
                 ),
+                # ``excluded.items`` would resolve to ``ColumnCollection.items``
+                # (a bound method), so the column must be indexed explicitly.
                 "items": func.coalesce(
-                    excluded.items, OrderDeliverySnapshotModel.items
+                    excluded["items"],
+                    OrderDeliverySnapshotModel.__table__.c["items"],
                 ),
                 "order_status": func.coalesce(
                     excluded.order_status, OrderDeliverySnapshotModel.order_status

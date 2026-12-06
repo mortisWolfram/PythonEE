@@ -187,7 +187,8 @@ async def _insert_order_0004(
                 " total_currency, version"
                 ") VALUES ("
                 " :id, :customer, 'tenant-1', :status, now(), :shipped_at, "
-                " :address::jsonb, :recipient::jsonb, NULL, :total, 'RUB', "
+                " CAST(:address AS jsonb), CAST(:recipient AS jsonb), NULL, "
+                " :total, 'RUB', "
                 " :version"
                 ")"
             ).bindparams(

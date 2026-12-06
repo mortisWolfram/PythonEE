@@ -14,7 +14,7 @@ kafka:
   subscribes:
     - topic: orders.events.order-status-changed.v1
       type: orders.events.order-status-changed
-      group: customer-bff.realtime.local
+      group: customer-bff.realtime.<instance>
   replies: []
 
 read_models:

@@ -1,6 +1,9 @@
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+import asyncio
+import os
+import socket
+from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -10,12 +13,31 @@ from fastapi.responses import JSONResponse
 
 from bff_kit.core_client import CoreClient
 from bff_kit.errors import install_error_handlers, install_request_id_middleware
-from bff_kit.kafka import CommandProducer
+from bff_kit.kafka import CommandProducer, KafkaEventConsumer, MessageHandler
 from bff_kit.logging import configure_logging
-from bff_kit.manifest import ClientManifest, load_manifest
+from bff_kit.manifest import ClientManifest, KafkaBinding, load_manifest
 from bff_kit.settings import BffSettings
 
 log = structlog.get_logger(__name__)
+
+Subscriber = tuple[KafkaBinding, KafkaEventConsumer, asyncio.Task[None]]
+
+
+def _resolve_group(
+    group: str | None,
+    instance_id: str | None,
+    service_name: str,
+    event_type: str,
+) -> str:
+    """Resolve a consumer group, substituting the per-instance placeholder.
+
+    A missing group falls back to ``<service>.<event type>.<instance>`` so each
+    BFF instance gets its own group (broadcast semantics for realtime).
+    """
+    instance = instance_id or f"{socket.gethostname()}-{os.getpid()}"
+    if group is None:
+        return f"{service_name}.{event_type}.{instance}"
+    return group.replace("<instance>", instance).replace("{instance}", instance)
 
 
 def create_app(
@@ -23,6 +45,9 @@ def create_app(
     settings: BffSettings | None = None,
     manifest: ClientManifest | None = None,
     manifest_path: str | Path | None = None,
+    subscribe_handlers: Mapping[str, MessageHandler] | None = None,
+    instance_id: str | None = None,
+    consumer_factory: Callable[..., KafkaEventConsumer] | None = None,
 ) -> FastAPI:
     """Build a BFF FastAPI app from a validated client manifest."""
     resolved_settings = settings or BffSettings()
@@ -30,6 +55,8 @@ def create_app(
     if manifest is None:
         path = manifest_path or resolved_settings.manifest_path
         manifest = load_manifest(path)
+
+    handlers: Mapping[str, MessageHandler] = subscribe_handlers or {}
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -43,11 +70,53 @@ def create_app(
             producer = CommandProducer.from_settings(resolved_settings)
             await producer.start()
 
+        subscribers: list[Subscriber] = []
+        for binding in manifest.kafka.subscribes:
+            handler = handlers.get(binding.type)
+            if handler is None:
+                # Declared in the manifest but not wired by this BFF yet: keep
+                # running instead of failing startup.
+                log.warning(
+                    "bff_subscription_not_wired",
+                    type=binding.type,
+                    topic=binding.topic,
+                )
+                continue
+            group = _resolve_group(
+                binding.group,
+                instance_id,
+                resolved_settings.service_name,
+                binding.type,
+            )
+            factory: Callable[..., KafkaEventConsumer] = (
+                consumer_factory or KafkaEventConsumer.from_settings
+            )
+            consumer = factory(
+                resolved_settings,
+                topic=binding.topic,
+                group_id=group,
+                handler=handler,
+            )
+            task = asyncio.create_task(
+                consumer.run(),
+                name=f"subscribe:{binding.type}",
+            )
+            subscribers.append((binding, consumer, task))
+
         app.state.core = core
         app.state.producer = producer
+        app.state.subscribers = subscribers
         try:
             yield
         finally:
+            for _, consumer, _ in subscribers:
+                await consumer.stop()
+            if subscribers:
+                await asyncio.gather(
+                    *(task for _, _, task in subscribers),
+                    return_exceptions=True,
+                )
+            app.state.subscribers = []
             if producer is not None:
                 await producer.stop()
             await core.close()
@@ -61,6 +130,7 @@ def create_app(
     )
     app.state.settings = resolved_settings
     app.state.manifest = manifest
+    app.state.subscribers = []
 
     install_request_id_middleware(app)
     install_error_handlers(app)

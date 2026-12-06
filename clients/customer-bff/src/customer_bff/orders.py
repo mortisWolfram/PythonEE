@@ -1,28 +1,36 @@
 from __future__ import annotations
 
 import asyncio
+import json
+from collections.abc import AsyncIterator
 from typing import Annotated, Any, cast
 from uuid import UUID, uuid4
 
 import structlog
-from fastapi import APIRouter, Depends, Header, Request
-from pydantic import ValidationError
+from fastapi import APIRouter, Depends, Header, Path, Request
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, ValidationError
 
-from bff_kit import (
+from bff_kit import (  # type: ignore[import-untyped]
     CommandProducer,
     CoreClient,
     EventEnvelope,
     Identity,
     ProblemError,
+    ServerSentEvent,
     message_id_from_idempotency_key,
     order_id_from_idempotency_key,
     require_capability,
 )
+from customer_bff.realtime import HubKey, OrderStatusHub
 from customer_bff.schemas import (
     CatalogItem,
     CreateOrderItem,
     CreateOrderRequest,
+    Order,
     OrderAccepted,
+    OrderStatusEvent,
+    OrderStatusSnapshot,
 )
 
 log = structlog.get_logger(__name__)
@@ -30,10 +38,12 @@ log = structlog.get_logger(__name__)
 router = APIRouter(prefix="/customer", tags=["Customer"])
 
 _ORDER_CREATE = "orders.order.create"
+_ORDER_READ = "orders.order.read.own"
 _ORDER_CREATE_TOPIC = "orders.commands.create.v1"
 _PRODUCER_NAME = "customer-bff"
 _MAX_CONCURRENT_PRODUCT_READS = 10
 _MAX_QUANTITY_PER_ITEM = 1000
+_STREAM_HEARTBEAT_S = 15.0
 
 
 def _core(request: Request) -> CoreClient:
@@ -63,6 +73,28 @@ def _request_id(request: Request) -> str | None:
     return request_id if isinstance(request_id, str) else None
 
 
+def _hub(request: Request) -> OrderStatusHub:
+    hub = getattr(request.app.state, "order_status_hub", None)
+    if hub is None:
+        raise ProblemError(
+            503,
+            "Service Unavailable",
+            detail="order status hub is not configured",
+        )
+    return cast(OrderStatusHub, hub)
+
+
+def _parse_last_event_id(value: str | None) -> int | None:
+    """Parse ``Last-Event-ID``; anything that is not a positive version is ignored."""
+    if value is None:
+        return None
+    try:
+        parsed = int(value)
+    except ValueError:
+        return None
+    return parsed if parsed >= 1 else None
+
+
 def _normalize_items(items: list[CreateOrderItem]) -> dict[UUID, int]:
     """Merge duplicate product ids, summing quantities (order is preserved)."""
     merged: dict[UUID, int] = {}
@@ -82,8 +114,18 @@ def _normalize_items(items: list[CreateOrderItem]) -> dict[UUID, int]:
 
 
 def _upstream_problem(exc: ProblemError) -> ProblemError:
-    """Map core 5xx to BFF 503, preserve 404/409/504 semantics."""
-    if exc.status == 504:
+    """Map core errors to BFF semantics.
+
+    ``403``/``404`` and ``504`` keep their meaning; any other core 5xx becomes
+    ``503``; everything else (unexpected 4xx, malformed upstream) is ``502``.
+
+    ``401`` is deliberately not passed through: the BFF is the authentication
+    boundary, so a missing/invalid gateway identity is already answered with
+    ``401`` by ``require_capability``. An upstream ``401`` therefore means the
+    BFF->core identity forwarding is broken (a server-side fault), which is a
+    ``502``, not a client authentication error.
+    """
+    if exc.status in {403, 404, 504}:
         return exc
     if exc.status >= 500:
         return ProblemError(
@@ -91,7 +133,22 @@ def _upstream_problem(exc: ProblemError) -> ProblemError:
             "Service Unavailable",
             detail="core read API is unavailable",
         )
-    return exc
+    return ProblemError(
+        502,
+        "Bad Gateway",
+        detail="core read API returned an unexpected response",
+    )
+
+
+def _validate[T: BaseModel](model: type[T], data: dict[str, Any]) -> T:
+    try:
+        return model.model_validate(data)
+    except ValidationError as exc:
+        raise ProblemError(
+            502,
+            "Bad Gateway",
+            detail="core returned an invalid response",
+        ) from exc
 
 
 async def _fetch_catalog_items(
@@ -105,10 +162,13 @@ async def _fetch_catalog_items(
 
     async def fetch(product_id: UUID) -> dict[str, Any]:
         async with semaphore:
-            return await core.get(
-                f"/api/v1/catalog/products/{product_id}",
-                identity=identity,
-                request_id=request_id,
+            return cast(
+                dict[str, Any],
+                await core.get(
+                    f"/api/v1/catalog/products/{product_id}",
+                    identity=identity,
+                    request_id=request_id,
+                ),
             )
 
     results = await asyncio.gather(
@@ -233,3 +293,113 @@ async def create_order(
         order_id=order_id,
         status_url=f"/customer/orders/{order_id}",
     )
+
+
+@router.get("/orders/{orderId}", response_model=Order)
+async def get_order(
+    request: Request,
+    order_id: Annotated[UUID, Path(alias="orderId")],
+    identity: Annotated[Identity, Depends(require_capability(_ORDER_READ))],
+) -> Order:
+    """Read one customer order; ``403``/``404`` come from core."""
+    try:
+        data = await _core(request).get(
+            f"/api/v1/orders/{order_id}",
+            identity=identity,
+            request_id=_request_id(request),
+        )
+    except ProblemError as exc:
+        raise _upstream_problem(exc) from exc
+    return _validate(Order, data)
+
+
+@router.get("/orders/{orderId}/stream")
+async def stream_order_status(
+    request: Request,
+    order_id: Annotated[UUID, Path(alias="orderId")],
+    identity: Annotated[Identity, Depends(require_capability(_ORDER_READ))],
+    last_event_id: Annotated[str | None, Header(alias="Last-Event-ID")] = None,
+) -> StreamingResponse:
+    """SSE stream: a snapshot frame followed by live status changes.
+
+    The snapshot is fetched before the response starts so authorization and
+    upstream errors (``403``/``404``/``502``/``503``) are still JSON problems.
+    """
+    hub = _hub(request)
+    try:
+        snapshot_data = await _core(request).get(
+            f"/api/v1/orders/{order_id}/status",
+            identity=identity,
+            request_id=_request_id(request),
+        )
+    except ProblemError as exc:
+        raise _upstream_problem(exc) from exc
+    snapshot = _validate(OrderStatusSnapshot, snapshot_data)
+
+    return StreamingResponse(
+        _status_stream(
+            hub,
+            order_id=order_id,
+            tenant_id=identity.tenant_id,
+            snapshot=snapshot,
+            last_event_id=_parse_last_event_id(last_event_id),
+        ),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+            "Connection": "keep-alive",
+        },
+    )
+
+
+def _encode_status(frame: OrderStatusEvent) -> str:
+    data = json.dumps(
+        frame.model_dump(mode="json", by_alias=True, exclude_none=True),
+        separators=(",", ":"),
+    )
+    return cast(
+        str,
+        ServerSentEvent(event="status", id=str(frame.version), data=data).encode(),
+    )
+
+
+async def _status_stream(
+    hub: OrderStatusHub,
+    *,
+    order_id: UUID,
+    tenant_id: str | None,
+    snapshot: OrderStatusSnapshot,
+    last_event_id: int | None,
+    heartbeat_s: float = _STREAM_HEARTBEAT_S,
+) -> AsyncIterator[str]:
+    """Yield the snapshot (unless already seen) then live frames until closed."""
+    sent = snapshot.version
+    key: HubKey = (tenant_id or "", str(order_id))
+
+    # Subscribe before the first yield so no event published right after the
+    # client starts reading can be missed.
+    async with hub.subscribe(key) as queue:
+        if last_event_id is None or snapshot.version > last_event_id:
+            yield _encode_status(
+                OrderStatusEvent(
+                    order_id=snapshot.order_id,
+                    status=snapshot.status,
+                    changed_at=snapshot.changed_at,
+                    version=snapshot.version,
+                )
+            )
+
+        while True:
+            try:
+                frame = await asyncio.wait_for(queue.get(), timeout=heartbeat_s)
+            except TimeoutError:
+                yield ": ping\n\n"
+                continue
+
+            if frame is None:
+                return
+            if frame.version <= sent:
+                continue
+            sent = frame.version
+            yield _encode_status(frame)

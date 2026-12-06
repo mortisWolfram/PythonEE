@@ -15,7 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from modules.orders.application.queries import OrderPage
 from modules.orders.application.status_mapping import to_wire
 from modules.orders.domain.entities import Order, OrderItem
-from modules.orders.domain.value_objects import Money, SellerId
+from modules.orders.domain.value_objects import Money, OrderStatus, SellerId
 
 
 class MoneyDTO(BaseModel):
@@ -137,6 +137,40 @@ class SellerOrderDTO(BaseModel):
             shipped_at=order.shipped_at,
             delivered_at=order.delivered_at,
             version=order.version,
+        )
+
+
+def _changed_at(order: Order) -> datetime:
+    """Approximate moment of the last status change (P0 heuristic).
+
+    ``partially_shipped`` does not set ``shipped_at`` (only a full ship does),
+    so it falls back to ``created_at``. Unexpected ``None`` timestamps also
+    fall back to ``created_at`` instead of failing.
+    """
+    if order.status is OrderStatus.DELIVERED:
+        return order.delivered_at or order.created_at
+    if order.status in (OrderStatus.SHIPPED, OrderStatus.PARTIALLY_SHIPPED):
+        return order.shipped_at or order.created_at
+    return order.created_at
+
+
+class OrderStatusDTO(BaseModel):
+    """Lightweight order snapshot used by the SSE handshake (§2.5)."""
+
+    model_config = ConfigDict(frozen=True, populate_by_name=True)
+
+    order_id: UUID = Field(alias="orderId")
+    status: str
+    version: int
+    changed_at: datetime = Field(alias="changedAt")
+
+    @classmethod
+    def from_order(cls, order: Order) -> OrderStatusDTO:
+        return cls(
+            order_id=order.id.value,
+            status=to_wire(order.status),
+            version=order.version,
+            changed_at=_changed_at(order),
         )
 
 

@@ -120,6 +120,7 @@ async def _seed_order(
     created_at: datetime | None = None,
     order_id: UUID | None = None,
     version: int = 1,
+    shipped_at: datetime | None = None,
     delivered_at: datetime | None = None,
 ) -> UUID:
     """Insert an order row directly (control over status/tenant/created_at)."""
@@ -141,6 +142,7 @@ async def _seed_order(
                 total_amount=total,
                 total_currency="RUB",
                 version=version,
+                shipped_at=shipped_at,
                 delivered_at=delivered_at,
                 items=[
                     OrderItemModel(
@@ -512,6 +514,146 @@ async def test_get_order_other_customer_is_forbidden(
     )
 
     assert response.status_code == 403
+
+
+# ---------------------------------------------------------------------------
+# GET /api/v1/orders/{orderId}/status
+# ---------------------------------------------------------------------------
+
+STATUS_KEYS = {"orderId", "status", "version", "changedAt"}
+
+
+def _parse_datetime(value: str) -> datetime:
+    return datetime.fromisoformat(value.replace("Z", "+00:00"))
+
+
+async def test_get_order_status_returns_snapshot(
+    client: AsyncClient,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    created_at = datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
+    order_id = await _seed_order(
+        session_factory,
+        items=[_Line(SELLER_A)],
+        created_at=created_at,
+        version=2,
+    )
+
+    response = await client.get(
+        f"/api/v1/orders/{order_id}/status",
+        headers=_headers(),
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert set(body) == STATUS_KEYS
+    assert body["orderId"] == str(order_id)
+    assert body["status"] == "new"
+    assert body["version"] == 2
+    assert _parse_datetime(body["changedAt"]) == created_at
+
+
+@pytest.mark.parametrize(
+    ("db_status", "wire_status", "has_shipped", "has_delivered", "changed_at_from"),
+    [
+        ("partially_shipped", "partially_shipped", False, False, "created_at"),
+        ("shipped", "shipped", True, False, "shipped_at"),
+        ("delivered", "delivered", True, True, "delivered_at"),
+    ],
+)
+async def test_get_order_status_reports_status_and_changed_at(
+    client: AsyncClient,
+    session_factory: async_sessionmaker[AsyncSession],
+    db_status: str,
+    wire_status: str,
+    has_shipped: bool,
+    has_delivered: bool,
+    changed_at_from: str,
+) -> None:
+    created_at = datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
+    shipped_ts = datetime(2026, 12, 2, 10, 0, tzinfo=UTC)
+    delivered_ts = datetime(2026, 12, 3, 11, 0, tzinfo=UTC)
+    timestamps = {
+        "created_at": created_at,
+        "shipped_at": shipped_ts,
+        "delivered_at": delivered_ts,
+    }
+    order_id = await _seed_order(
+        session_factory,
+        items=[_Line(SELLER_A)],
+        status=db_status,
+        created_at=created_at,
+        version=3,
+        shipped_at=shipped_ts if has_shipped else None,
+        delivered_at=delivered_ts if has_delivered else None,
+    )
+
+    response = await client.get(
+        f"/api/v1/orders/{order_id}/status",
+        headers=_headers(),
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == wire_status
+    assert body["version"] == 3
+    assert _parse_datetime(body["changedAt"]) == timestamps[changed_at_from]
+
+
+async def test_get_order_status_foreign_customer_is_forbidden(
+    client: AsyncClient,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    order_id = await _seed_order(session_factory, items=[_Line(SELLER_A)])
+
+    response = await client.get(
+        f"/api/v1/orders/{order_id}/status",
+        headers=_headers(user_id=OTHER_CUSTOMER_ID),
+    )
+
+    assert response.status_code == 403
+    assert response.headers["content-type"].startswith("application/problem+json")
+
+
+async def test_get_order_status_seller_without_items_is_forbidden(
+    client: AsyncClient,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    order_id = await _seed_order(session_factory, items=[_Line(SELLER_A)])
+
+    response = await client.get(
+        f"/api/v1/orders/{order_id}/status",
+        headers=_headers(role="seller", user_id=SELLER_B),
+    )
+
+    assert response.status_code == 403
+
+
+async def test_get_order_status_courier_is_forbidden(
+    client: AsyncClient,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    order_id = await _seed_order(session_factory, items=[_Line(SELLER_A)])
+
+    response = await client.get(
+        f"/api/v1/orders/{order_id}/status",
+        headers=_headers(role="courier"),
+    )
+
+    assert response.status_code == 403
+
+
+async def test_get_order_status_unknown_returns_problem_404(
+    client: AsyncClient,
+) -> None:
+    response = await client.get(
+        f"/api/v1/orders/{uuid4()}/status",
+        headers=_headers(),
+    )
+
+    assert response.status_code == 404
+    assert response.headers["content-type"].startswith("application/problem+json")
+    assert response.json()["title"] == "Not Found"
 
 
 # ---------------------------------------------------------------------------

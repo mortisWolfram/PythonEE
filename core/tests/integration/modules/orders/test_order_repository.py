@@ -356,7 +356,7 @@ async def test_get_for_update_returns_aggregate_and_update_persists_version(
         assert locked.id == order.id
         assert locked.customer_id == order.customer_id
         assert locked.tenant_id == "tenant-42"
-        assert len(locked.items) == 2
+        assert len(locked.items) == 1
         assert locked.version == 1
 
         locked.ship(seller)

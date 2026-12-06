@@ -635,7 +635,9 @@ async def test_seller_flow_via_bff(
         check=lambda r: r.id == shared_id and r.status == "partially_shipped",
     )
     assert row.version == 2
-    assert row.shipped_at is not None
+    # ADR-0006: ``shipped_at`` is set only once the whole order is shipped;
+    # a partial shipment leaves it ``NULL``.
+    assert row.shipped_at is None
 
     # ---- 5: repeat ship with a *new* key → 202, but CannotShipOrder → DLQ --
     repeat = await seller_client.post(
