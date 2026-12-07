@@ -5,7 +5,7 @@ from __future__ import annotations
 import structlog
 from pydantic import ValidationError
 
-from bff_kit import EventEnvelope  # type: ignore[import-untyped]
+from bff_kit import EventEnvelope
 from customer_bff.realtime.hub import OrderStatusHub
 from customer_bff.schemas import OrderStatusChangedPayload, OrderStatusEvent
 

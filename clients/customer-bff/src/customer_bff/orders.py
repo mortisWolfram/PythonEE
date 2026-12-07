@@ -11,7 +11,7 @@ from fastapi import APIRouter, Depends, Header, Path, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ValidationError
 
-from bff_kit import (  # type: ignore[import-untyped]
+from bff_kit import (
     CommandProducer,
     CoreClient,
     EventEnvelope,
@@ -162,13 +162,10 @@ async def _fetch_catalog_items(
 
     async def fetch(product_id: UUID) -> dict[str, Any]:
         async with semaphore:
-            return cast(
-                dict[str, Any],
-                await core.get(
-                    f"/api/v1/catalog/products/{product_id}",
-                    identity=identity,
-                    request_id=request_id,
-                ),
+            return await core.get(
+                f"/api/v1/catalog/products/{product_id}",
+                identity=identity,
+                request_id=request_id,
             )
 
     results = await asyncio.gather(
@@ -358,10 +355,7 @@ def _encode_status(frame: OrderStatusEvent) -> str:
         frame.model_dump(mode="json", by_alias=True, exclude_none=True),
         separators=(",", ":"),
     )
-    return cast(
-        str,
-        ServerSentEvent(event="status", id=str(frame.version), data=data).encode(),
-    )
+    return ServerSentEvent(event="status", id=str(frame.version), data=data).encode()
 
 
 async def _status_stream(

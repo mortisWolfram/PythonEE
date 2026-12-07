@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from bff_kit import create_app  # type: ignore[import-untyped]
+from bff_kit import create_app
 from customer_bff.catalog import router as catalog_router
 from customer_bff.orders import router as orders_router
 from customer_bff.realtime import OrderStatusEventHandler, OrderStatusHub

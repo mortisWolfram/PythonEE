@@ -117,11 +117,87 @@ uv run pytest core/tests -m e2e -v               # полный сценарий
 uv run python scripts/check_contracts.py         # контракты + топики
 ```
 
+## Сквозной сценарий (Phase 7)
+
+Один заказ проходит весь путь: каталог → checkout → отгрузка продавцом →
+автоназначение курьера → доставка. Скрипт печатает каждый шаг и завершается
+с ненулевым кодом при первой ошибке или таймауте.
+
+```powershell
+docker compose up -d --build
+# дождитесь healthy у core: docker compose ps
+uv run python scripts/seed_demo.py
+uv run python scripts/demo_flow.py
+```
+
+Стабильные демо-идентификаторы (`shared.demo.seed`) — их можно вставлять в
+заголовки вручную:
+
+| Роль | `X-User-Id` | `X-User-Role` |
+|---|---|---|
+| customer | `22222222-2222-4222-8222-222222222222` | `customer` |
+| seller | `11111111-1111-4111-8111-111111111111` | `seller` |
+| courier | `33333333-3333-4333-8333-333333333333` | `courier` |
+
+Во всех запросах также передаётся `X-Tenant-Id: tenant-1`.
+
+Ожидаемый вывод (сокращённо; id и время будут другими):
+
+```
+[1/7] BFF health checks
+    customer-bff: HTTP 200
+    seller-bff: HTTP 200
+    courier-bff: HTTP 200
+
+[2/7] customer catalog
+    Widget: 10 available
+
+[3/7] customer checkout
+    orderId: 5f0c...
+
+[4/7] wait for order creation
+    customer order: new
+
+[5/7] seller ships the order
+    seller order: shipped
+
+[6/7] courier delivers the order
+    courier delivery: assigned
+    deliveryId: 9a1e...
+    courier delivery: delivered
+
+[7/7] final customer order
+
+Order summary
+  orderId     5f0c...
+  transitions  new -> shipped -> delivered
+  new         2026-12-06T...
+  shipped     2026-12-06T...
+  delivered   2026-12-06T...
+
+Demo finished successfully.
+```
+
+Полезные флаги: `--product-id`, `--quantity`, `--timeout`, `--seed`
+(идемпотентный seed перед прогоном), `--database-url`.
+
+Поток статусов в реальном времени (SSE) для созданного заказа:
+
+```powershell
+curl -N -H "X-User-Id: 22222222-2222-4222-8222-222222222222" `
+  -H "X-User-Role: customer" -H "X-Tenant-Id: tenant-1" `
+  http://localhost:8001/customer/orders/<orderId>/stream
+```
+
 ## Известные ограничения MVP
 
 - `X-Tenant-Id` приходит от клиента (auth-stub, не подписан).
-- `GET /api/v1/orders/{orderId}/status` отложен до Phase 5 (SSE).
-- `shippedAt` в `SellerOrder` — уровень заказа, per-seller timestamps — Phase 5.
+- `changedAt`/`status_changed_at` — приблизительное время последнего перехода
+  (P1: точная временная метка должна приходить из домена).
+- SSE-хаб живёт в памяти одного инстанса BFF; для нескольких реплик нужен
+  Redis pub/sub (P1).
+- Браузерный `EventSource` не умеет произвольные заголовки, поэтому фронтенды
+  используют `@microsoft/fetch-event-source` (P1).
 
 ## Документация
 

@@ -5,7 +5,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Path, Query, Request
 
-from bff_kit import CoreClient, Identity, ProblemError, require_capability  # type: ignore[import-untyped]
+from bff_kit import CoreClient, Identity, ProblemError, require_capability
 from customer_bff.schemas import CatalogItem, CatalogPage
 
 router = APIRouter(prefix="/customer", tags=["Customer"])
@@ -45,14 +45,11 @@ async def list_catalog(
     if q is not None:
         params["q"] = q
 
-    return cast(
-        dict[str, Any],
-        await _core(request).get(
-            "/api/v1/catalog/products",
-            identity=identity,
-            params=params,
-            request_id=_request_id(request),
-        ),
+    return await _core(request).get(
+        "/api/v1/catalog/products",
+        identity=identity,
+        params=params,
+        request_id=_request_id(request),
     )
 
 
@@ -63,11 +60,8 @@ async def get_catalog_product(
     identity: Annotated[Identity, Depends(require_capability(_CATALOG_READ))],
 ) -> dict[str, Any]:
     """Proxy ``GET /api/v1/catalog/products/{productId}``."""
-    return cast(
-        dict[str, Any],
-        await _core(request).get(
-            f"/api/v1/catalog/products/{product_id}",
-            identity=identity,
-            request_id=_request_id(request),
-        ),
+    return await _core(request).get(
+        f"/api/v1/catalog/products/{product_id}",
+        identity=identity,
+        request_id=_request_id(request),
     )

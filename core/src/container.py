@@ -224,7 +224,17 @@ def build_container(
     session_factory = async_sessionmaker(engine, expire_on_commit=False)
 
     producer = KafkaProducer.from_settings(settings)
-    idempotency = PostgresIdempotencyStore(session_factory)
+
+    def idempotency_for(scope: str) -> PostgresIdempotencyStore:
+        """Give each consumer its own deduplication namespace.
+
+        Several consumers subscribe to the same topic (delivery projection and
+        notifications both react to ``order-placed``/``order-shipped``). A
+        global ``processed_messages`` key would make the first consumer win
+        and the others silently skip the event.
+        """
+        return PostgresIdempotencyStore(session_factory, scope=scope)
+
     effective_sink: NotificationSink = sink or LogSink()
 
     order_uow_factory = lambda: SQLAlchemyOrderUnitOfWork(  # noqa: E731
@@ -280,57 +290,57 @@ def build_container(
     consumers: list[KafkaConsumer] = [
         build_orders_create_consumer(
             settings=settings,
-            idempotency=idempotency,
+            idempotency=idempotency_for("orders.create"),
             handler=create_order_handler,
             dlq_producer=producer,
         ),
         build_orders_ship_consumer(
             settings=settings,
-            idempotency=idempotency,
+            idempotency=idempotency_for("orders.ship"),
             handler=ship_order_handler,
             dlq_producer=producer,
         ),
         build_catalog_create_product_consumer(
             settings=settings,
-            idempotency=idempotency,
+            idempotency=idempotency_for("catalog.create-product"),
             handler=create_product_handler,
             dlq_producer=producer,
         ),
         build_order_placed_consumer(
             settings=settings,
-            idempotency=idempotency,
+            idempotency=idempotency_for("notifications.order-placed"),
             sink=effective_sink,
             dlq_producer=producer,
         ),
         build_order_shipped_consumer(
             settings=settings,
-            idempotency=idempotency,
+            idempotency=idempotency_for("notifications.order-shipped"),
             sink=effective_sink,
             dlq_producer=producer,
         ),
         build_delivery_order_placed_consumer(
             settings=settings,
-            idempotency=idempotency,
+            idempotency=idempotency_for("delivery.order-placed"),
             projection_handler=order_placed_projection,
             assign_handler=assign_courier_handler,
             dlq_producer=producer,
         ),
         build_delivery_order_shipped_consumer(
             settings=settings,
-            idempotency=idempotency,
+            idempotency=idempotency_for("delivery.order-shipped"),
             projection_handler=order_shipped_projection,
             assign_handler=assign_courier_handler,
             dlq_producer=producer,
         ),
         build_delivery_mark_delivered_consumer(
             settings=settings,
-            idempotency=idempotency,
+            idempotency=idempotency_for("delivery.mark-delivered"),
             handler=mark_delivered_handler,
             dlq_producer=producer,
         ),
         build_orders_delivery_completed_consumer(
             settings=settings,
-            idempotency=idempotency,
+            idempotency=idempotency_for("orders.delivery-completed"),
             handler=order_delivery_completed_handler,
             dlq_producer=producer,
         ),

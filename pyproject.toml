@@ -19,7 +19,7 @@ dev = [
 ]
 
 [tool.uv.workspace]
-members = ["core", "packages/*", "clients/*"]
+members = ["core", "packages/bff-kit", "packages/python-ee-common", "clients/*"]
 
 [tool.ruff]
 line-length = 100

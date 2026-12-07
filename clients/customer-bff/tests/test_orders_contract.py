@@ -19,7 +19,7 @@ import pytest
 import yaml
 from fastapi.testclient import TestClient
 from referencing import Registry, Resource
-from test_orders import (
+from test_customer_orders import (
     HEADERS,
     PRODUCT_ID,
     SELLER_ID,

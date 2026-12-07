@@ -5,7 +5,7 @@
 1. [`mvp-scope.md`](./mvp-scope.md) — что именно входит в MVP, сценарий,
    acceptance criteria и definition of done.
 2. [`architecture.md`](./architecture.md) — как устроена система:
-   модули, Kafka, read path, realtime, auth, DLQ.
+   модули, Kafka, read path, realtime (§8, ADR-0012), auth, DLQ.
 3. [`adr/`](./adr/README.md) — принятые архитектурные решения.
 4. [`contracts/`](./contracts/README.md) — OpenAPI, JSON Schema, топики,
    client manifest.
@@ -20,7 +20,7 @@ doc/
 │   ├── README.md
 │   ├── 0001-monorepo.md
 │   ├── ...
-│   └── 0011-schema-registry.md
+│   └── 0012-realtime-status-hub.md
 └── contracts/
     ├── README.md
     ├── bff-openapi.yaml
@@ -51,5 +51,8 @@ doc/
 - **Phase 1 (2026-11-29):** топики синхронизированы, compose поднимает
   core + три BFF, реализован `bff-kit`, манифесты заполнены, CI расширен
   на workspace и e2e.
-- **Phase 2+:** read API, checkout, seller/courier endpoints, delivery,
-  realtime — см. `mvp-scope.md` §7 и `architecture.md` §15.
+- **Phase 2–6:** read API, checkout, seller/courier endpoints,
+  delivery, три BFF, SSE через in-memory `OrderStatusHub`, seed/demo.
+- **Phase 7 (2026-12-06, в работе):** верификация и демо-готовность —
+  e2e/contract/CI/demo, as-built `architecture.md` §8/§12 и ADR-0012.
+  Статусы AC-17/18/19 и Definition of Done — в `mvp-scope.md`.
