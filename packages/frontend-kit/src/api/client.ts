@@ -51,6 +51,15 @@ function genericProblem(status: number, detail?: string): Problem {
   return { type: 'about:blank', title: `HTTP ${status}`, status, detail };
 }
 
+export function authHeaders(identity: Identity): Record<string, string> {
+  const headers: Record<string, string> = {
+    'X-User-Id': identity.userId,
+    'X-User-Role': identity.role,
+  };
+  if (identity.tenantId) headers['X-Tenant-Id'] = identity.tenantId;
+  return headers;
+}
+
 export function makeIdempotencyKey(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
     return crypto.randomUUID();
@@ -70,10 +79,8 @@ export function createApiClient(opts: ApiClientOptions): ApiClient {
     const identity = opts.getIdentity();
     const headers: Record<string, string> = {
       Accept: 'application/json',
-      'X-User-Id': identity.userId,
-      'X-User-Role': identity.role,
+      ...authHeaders(identity),
     };
-    if (identity.tenantId) headers['X-Tenant-Id'] = identity.tenantId;
     const requestId = opts.getRequestId?.();
     if (requestId) headers['X-Request-Id'] = requestId;
     if (init.body !== undefined) headers['Content-Type'] = 'application/json';

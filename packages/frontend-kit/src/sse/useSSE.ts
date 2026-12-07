@@ -9,6 +9,8 @@ export interface UseSSEOptions<T> {
   onError?: (err: unknown) => void;
   /** Backoff schedule in ms; on exceeding, state -> 'error'. */
   backoffMs?: number[];
+  /** Changing identity/token must re-create the stream. */
+  reconnectKey?: string;
 }
 
 const DEFAULT_BACKOFF_MS = [1_000, 2_000, 4_000, 8_000, 16_000];
@@ -23,6 +25,9 @@ export function useSSE<T>(url: string | null, opts: UseSSEOptions<T>): { state: 
   const [state, setState] = useState<SseState>(url ? 'connecting' : 'idle');
   const optsRef = useRef(opts);
   optsRef.current = opts;
+  // Declared here so a changed identity/token re-runs the effect below:
+  // the old stream is aborted and a new one opens with fresh headers.
+  const reconnectKey = opts.reconnectKey;
 
   useEffect(() => {
     if (!url) {
@@ -102,7 +107,7 @@ export function useSSE<T>(url: string | null, opts: UseSSEOptions<T>): { state: 
       controller.abort();
       setState('closed');
     };
-  }, [url]);
+  }, [url, reconnectKey]);
 
   return { state };
 }
