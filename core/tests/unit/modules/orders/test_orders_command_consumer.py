@@ -1,15 +1,21 @@
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from uuid import uuid4
 
 import pytest
 from pydantic import ValidationError
 
-from modules.orders.application.commands import CreateOrder, ShipOrder
+from modules.orders.application.commands import (
+    CompleteOrderDelivery,
+    CreateOrder,
+    ShipOrder,
+)
 from modules.orders.domain.value_objects import DeliveryAddress, Recipient
 from modules.orders.presentation.dto import CreateOrderPayloadDTO
 from modules.orders.presentation.kafka_consumer import (
     OrdersCreateEnvelopeHandler,
+    OrdersDeliveryCompletedEnvelopeHandler,
     OrdersShipEnvelopeHandler,
 )
 from shared.kafka.envelope import EventEnvelope
@@ -28,6 +34,14 @@ class _CapturingShipHandler:
         self.commands: list[ShipOrder] = []
 
     async def handle(self, command: ShipOrder) -> None:
+        self.commands.append(command)
+
+
+class _CapturingDeliveryHandler:
+    def __init__(self) -> None:
+        self.commands: list[CompleteOrderDelivery] = []
+
+    async def handle(self, command: CompleteOrderDelivery) -> None:
         self.commands.append(command)
 
 
@@ -140,3 +154,58 @@ async def test_ship_envelope_maps_to_command() -> None:
     assert cmd.seller_id == seller
     assert cmd.message_id == envelope.message_id
     assert cmd.tenant_id is None
+
+
+async def test_delivery_completed_envelope_maps_to_command() -> None:
+    order = uuid4()
+    courier = uuid4()
+    delivered_at = "2026-12-04T10:15:00Z"
+    envelope = EventEnvelope.new(
+        type="delivery.events.delivery-completed",
+        version=1,
+        producer="core.delivery",
+        payload={
+            "deliveryId": str(uuid4()),
+            "orderId": str(order),
+            "courierId": str(courier),
+            "deliveredAt": delivered_at,
+        },
+        tenant_id="tenant-42",
+    )
+
+    handler = _CapturingDeliveryHandler()
+    await OrdersDeliveryCompletedEnvelopeHandler(handler)(  # type: ignore[arg-type]
+        envelope
+    )
+
+    assert len(handler.commands) == 1
+    cmd = handler.commands[0]
+    assert cmd.order_id == order
+    assert cmd.courier_id == courier
+    assert cmd.delivered_at == datetime(2026, 12, 4, 10, 15, tzinfo=UTC)
+    assert cmd.message_id == envelope.message_id
+    assert cmd.correlation_id == envelope.correlation_id
+    assert cmd.tenant_id == "tenant-42"
+
+
+async def test_delivery_completed_envelope_rejects_unknown_fields() -> None:
+    envelope = EventEnvelope.new(
+        type="delivery.events.delivery-completed",
+        version=1,
+        producer="core.delivery",
+        payload={
+            "deliveryId": str(uuid4()),
+            "orderId": str(uuid4()),
+            "courierId": str(uuid4()),
+            "deliveredAt": "2026-12-04T10:15:00Z",
+            "courierNote": "left at the door",
+        },
+    )
+
+    handler = _CapturingDeliveryHandler()
+    with pytest.raises(ValidationError):
+        await OrdersDeliveryCompletedEnvelopeHandler(handler)(  # type: ignore[arg-type]
+            envelope
+        )
+
+    assert handler.commands == []

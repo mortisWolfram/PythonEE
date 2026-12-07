@@ -17,6 +17,8 @@ function Show-Help {
     Write-Host "  topics            create/verify Kafka topics"
     Write-Host "  topics-list       list Kafka topics"
     Write-Host "  contracts         validate JSON Schema/OpenAPI/manifests/topics"
+    Write-Host "  seed              seed demo users/products"
+    Write-Host "  demo              run the end-to-end demo via BFFs"
     Write-Host "  migrate           alembic upgrade head"
     Write-Host "  lint              ruff + import-linter"
     Write-Host "  fmt               ruff format/fix"
@@ -54,6 +56,8 @@ switch ($Task) {
             --bootstrap-server localhost:9092 --list
     }
     "contracts" { uv run python scripts/check_contracts.py }
+    "seed"      { uv run python scripts/seed_demo.py }
+    "demo"      { uv run python scripts/demo_flow.py }
     "migrate"   { Push-Location core; try { uv run alembic -c alembic.ini upgrade head } finally { Pop-Location } }
     "lint"      {
         Push-Location core

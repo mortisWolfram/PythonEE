@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
 from uuid import UUID
 
 from modules.orders.domain.value_objects import DeliveryAddress, Recipient
@@ -39,3 +40,15 @@ class ShipOrder(Command):
     tenant_id: str | None
     order_id: UUID
     seller_id: UUID
+
+
+@dataclass(frozen=True)
+class CompleteOrderDelivery(Command):
+    """Inbound ``delivery.events.delivery-completed.v1`` as a command."""
+
+    message_id: UUID
+    correlation_id: UUID
+    tenant_id: str | None
+    order_id: UUID
+    courier_id: UUID
+    delivered_at: datetime

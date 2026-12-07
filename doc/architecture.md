@@ -3,9 +3,11 @@
 > Модульное ядро, event-driven интеграция через Apache Kafka,
 > три клиентских BFF и read-only HTTP API для чтения.
 >
-> **Версия:** 2.0 (MVP)
+> **Версия:** 2.1 (MVP, as-built Phase 6/7)
 > **Статус:** Accepted for MVP implementation
 > **Дата:** 2026-11-27
+> **As-built:** 2026-12-06 — read path, BFF, realtime hub (ADR-0012);
+> §8/§12/§15 приведены к фактической реализации.
 > **Предыдущая версия:** 1.0 Draft (2026-10-20) — переработана под MVP
 
 ## Содержание
@@ -81,7 +83,7 @@
 | Надёжность | Transactional Outbox, идемпотентность, DLQ |
 | Асинхронность | Write path через Kafka, 202 Accepted |
 | Простой read path | Внутренний HTTP read API ядра |
-| Реальное время | SSE из BFF, подписка на `order-status-changed` |
+| Реальное время | SSE из BFF: snapshot core read API + live `order-status-changed` через in-memory hub |
 | Эволюция контрактов | Версионирование топиков, JSON Schema, ADR |
 | Скорость MVP | Минимум инфраструктуры: без SR, без read-БД, без WebSocket |
 
@@ -117,7 +119,8 @@ flowchart LR
 
 - **Write path** — только Kafka.
 - **Read path** — только внутренний HTTP read API ядра.
-- **Realtime** — SSE из BFF, источник — Kafka-события.
+- **Realtime** — SSE из BFF: snapshot из core read API + Kafka-события,
+  разложенные in-memory hub'ом (ADR-0012).
 
 ---
 
@@ -133,8 +136,8 @@ flowchart LR
 |---|---|---|
 | `identity` | Пользователи, роли, capabilities | Домен есть; API/auth — stub |
 | `catalog` | Товары, цены, остатки | Запись `create-product`; чтение — read API |
-| `orders` | Заказ, позиции, статусы, отгрузка | Create/ship есть; delivered/read — Phase 4–6 |
-| `delivery` | Доставка, назначение курьера | Новый модуль (Phase 5) |
+| `orders` | Заказ, позиции, статусы, отгрузка | Create/ship/deliver/read реализованы |
+| `delivery` | Доставка, назначение курьера | Реализован (ADR-0008; миграция 0005) |
 | `notifications` | Реакция на события (log-sink) | Вне MVP-контракта |
 | `payments` | Платежи | Out of scope, пустой модуль |
 
@@ -142,9 +145,9 @@ flowchart LR
 
 | BFF | Роль | Публичный префикс | Статус |
 |---|---|---|---|
-| `customer-bff` | Покупатель | `/customer` | Skeleton (`/health`) |
-| `seller-bff` | Продавец | `/seller` | Отсутствует |
-| `courier-bff` | Курьер | `/courier` | Отсутствует |
+| `customer-bff` | Покупатель | `/customer` | Реализован: каталог, checkout, orders, SSE |
+| `seller-bff` | Продавец | `/seller` | Реализован: orders, ship |
+| `courier-bff` | Курьер | `/courier` | Реализован: deliveries, delivered |
 
 BFF не содержит бизнес-правил: валидирует вход, проверяет capability,
 публикует команды, читает core read API, стримит события.
@@ -326,7 +329,13 @@ DLQ: `{source_topic}.dlq.v1` (например,
 
 ### 6.6. Идемпотентность
 
-- Таблица `processed_messages` (Postgres), ключ — `messageId`.
+- Таблица `processed_messages` (Postgres). Ключ — `messageId`, пространство
+  имён — консьюмер: `uuid5(scope, messageId)`, где `scope` совпадает с
+  суффиксом consumer group (`delivery.order-placed`,
+  `notifications.order-placed`, …). Это обязательно, потому что на один
+  топик подписаны независимые консьюмеры (проекция доставки и уведомления):
+  при глобальном ключе первый обработавший событие помечал бы его, а
+  остальные молча пропускали.
 - Consumer: `is_processed` → skip + commit; иначе handler →
   `mark_processed` → commit.
 - Ограничение: `mark_processed` вне транзакции handler'а; падение между
@@ -371,8 +380,9 @@ DLQ UI/алерты.
 
 - ядро предоставляет **внутренний read-only HTTP API**;
 - BFF проксирует/агрегирует его в публичный OpenAPI;
-- для realtime и адреса доставки используются небольшие проекции из
-  Kafka-событий.
+- в `delivery` есть проекция адреса из `order-placed` (ADR-0008), но
+  **BFF не хранит persistent read-модель**: realtime-hub держит только
+  live-подписчиков (ADR-0012), snapshot читается из ядра.
 
 Это осознанный компромисс: быстрый MVP без projection-инфраструктуры.
 При росте нагрузки — перейти на проекции (см. Приложение A).
@@ -419,11 +429,19 @@ DLQ UI/алерты.
 
 ## 8. Realtime
 
-### 8.1. Транспорт
+### 8.1. Транспорт и контракт
 
-- **SSE** (`text/event-stream`), не WebSocket.
-- Endpoint: `GET /customer/orders/{orderId}/stream`.
-- Один поток — один заказ; авторизация по `X-User-Id`.
+- **SSE** (`text/event-stream`), не WebSocket (ADR-0009, ADR-0012).
+- Endpoint: `GET /customer/orders/{orderId}/stream`
+  ([`orders.py`](../clients/customer-bff/src/customer_bff/orders.py)).
+- Один поток — один заказ; авторизация по `X-User-Id`/`X-User-Role`
+  через capability `orders.order.read.own` (`bff-kit` auth-stub).
+- Snapshot при подключении читается из **авторитетного** core read API:
+  `GET /api/v1/orders/{orderId}/status`
+  ([`http.py`](../core/src/modules/orders/presentation/http.py),
+  [`read_dto.py`](../core/src/modules/orders/presentation/read_dto.py)).
+- Ошибки авторизации/чтения до старта потока возвращаются как JSON
+  RFC 7807 (`403`/`404`/`502`/`503`), а не как SSE-фрейм.
 
 ### 8.2. Событие
 
@@ -437,7 +455,9 @@ DLQ UI/алерты.
 }
 ```
 
-`event: status`, `id: <version>`.
+`event: status`, `id: <version>`. В snapshot-фрейме `fromStatus` может
+отсутствовать (`exclude_none`). `version` — версия заказа из core;
+она же используется для дедупликации и `Last-Event-ID`.
 
 ### 8.3. Жизненный цикл
 
@@ -445,27 +465,91 @@ DLQ UI/алерты.
 sequenceDiagram
     participant U as Customer SPA
     participant B as Customer BFF
+    participant H as OrderStatusHub
     participant R as Core read API
     participant K as Kafka
 
-    U->>B: GET /customer/orders/{id}/stream
-    B->>R: GET /api/v1/orders/{id}
-    R-->>B: snapshot (status, version)
-    B-->>U: event: status (snapshot)
-    loop while connected
+    U->>B: GET /customer/orders/{id}/stream (+ Last-Event-ID?)
+    B->>R: GET /api/v1/orders/{id}/status
+    R-->>B: snapshot (status, version, changedAt)
+    B->>H: subscribe((tenantId, orderId))
+    opt Last-Event-ID отсутствует или snapshot.version > Last-Event-ID
+        B-->>U: event: status (snapshot)
+    end
+    loop пока соединение открыто
         K-->>B: order-status-changed
-        B-->>U: event: status
+        B->>H: publish((tenantId, orderId), frame)
+        H-->>B: bounded queue
+        B-->>U: event: status (version > sent)
     end
     Note over B,U: heartbeat ": ping" каждые 15s
 ```
 
-- При реконнекте клиент присылает `Last-Event-ID` (version).
-- BFF отдаёт актуальный snapshot и продолжает поток.
-- Если SSE недоступен — polling `GET /customer/orders/{orderId}`
-  каждые 5 секунд.
-- BFF consumer group: в MVP уникальная группа на инстанс
-  (`customer-bff.realtime.<instance>`), чтобы каждый инстанс получал
-  все события для своих клиентов.
+Подписка на hub создаётся **до** отправки snapshot, чтобы не потерять
+событие, пришедшее сразу после чтения статуса.
+
+### 8.4. Hub и Kafka-консьюмер
+
+- [`OrderStatusHub`](../clients/customer-bff/src/customer_bff/realtime/hub.py) —
+  in-memory fan-out в процессе BFF. Ключ — `(tenant_id or "", order_id)`:
+  tenant входит в ключ, поэтому одинаковые `orderId` разных тенантов
+  не пересекаются. Значение — набор `asyncio.Queue` на подписчика
+  (по умолчанию 128 элементов).
+- [`OrderStatusEventHandler`](../clients/customer-bff/src/customer_bff/realtime/consumer.py)
+  валидирует payload `orders.events.order-status-changed.v1` и публикует
+  `OrderStatusEvent` в hub; некорректные события логируются и
+  игнорируются, не роняя консьюмер.
+- Консьюмер запускается в `bff-kit.create_app`
+  ([`app.py`](../packages/bff-kit/src/bff_kit/app.py)) из
+  `kafka.subscribes` манифеста. Для каждого binding создаётся
+  `KafkaEventConsumer`
+  ([`kafka.py`](../packages/bff-kit/src/bff_kit/kafka.py)), задача
+  стартует в lifespan и останавливается/дожидается при shutdown.
+  Если binding объявлен, но handler не подключён — warning, приложение
+  продолжает работать.
+- Consumer group — `customer-bff.realtime.<instance>`
+  ([`client-manifest.yaml`](../clients/customer-bff/client-manifest.yaml)).
+  `create_app` подставляет `<instance>` (явный `instance_id` или
+  `hostname-pid`). Уникальная группа на инстанс даёт **broadcast**:
+  каждый инстанс получает все события, а hub раздаёт их только своим
+  SSE-подписчикам.
+- `auto_offset_reset="latest"`, commit после handler'а. Kafka-replay
+  в MVP нет: при рестарте пропущенные события не доигрываются,
+  актуальное состояние восстанавливается snapshot'ом.
+
+### 8.5. Реконнект, дедупликация, backpressure
+
+- `Last-Event-ID` парсится как `version`; невалидное значение
+  игнорируется. Если заголовка нет или `snapshot.version >
+  Last-Event-ID`, BFF отправляет snapshot; иначе сразу переходит к live.
+- BFF хранит `sent = snapshot.version` и пропускает любые фреймы с
+  `version <= sent`: защита от дублей/переупорядочивания после
+  реконнекта.
+- Bounded queue: если подписчик не успевает читать и очередь
+  переполняется, hub удаляет его и кладёт close-sentinel; SSE-поток
+  завершается, клиент переподключается и получает свежий snapshot.
+  `publish` никогда не блокирует producer/consumer.
+- Heartbeat `: ping` каждые 15 секунд
+  (`_STREAM_HEARTBEAT_S` в `orders.py`).
+
+### 8.6. Fallback polling
+
+- Если SSE недоступен (прокси, сеть, лимит соединений), SPA поллит
+  `GET /customer/orders/{orderId}` (тот же auth и видимость).
+  Интервал — целевое поведение клиента (≈5 c); серверный endpoint
+  уже реализован и не зависит от Kafka.
+- Polling и SSE читают один авторитетный источник — core read API,
+  поэтому статус согласован.
+
+### 8.7. Мультиинстансность и границы P0
+
+- P0: один процесс BFF на кабинет, hub локальный. Уникальная группа
+  на инстанс уже обеспечивает доставку всех событий каждому инстансу,
+  но hub не разделяется между процессами.
+- При масштабировании: Redis pub/sub за тем же интерфейсом hub'а
+  (P1, ADR-0012). SSE-подключение клиента живёт на одном инстансе;
+  при его падении клиент переподключается и получает snapshot.
+- Метрики (`subscriber_count`, overflow, consumer lag) — P1.
 
 ---
 
@@ -678,8 +762,9 @@ sequenceDiagram
 
 ### 11.4. Realtime
 
-См. §8.3. BFF отдаёт snapshot при подключении, затем стримит
-`order-status-changed`.
+См. §8.3. BFF отдаёт snapshot из core `/status` при подключении, затем
+hub стримит live-события `order-status-changed`; при реконнекте —
+snapshot + `Last-Event-ID` (ADR-0012).
 
 ---
 
@@ -693,8 +778,21 @@ sequenceDiagram
 | Outbox send failed | `attempts++`, `last_error` | Повторный poll |
 | Outbox crash после send | Дубликат в Kafka | Идемпотентный consumer |
 | Delivery нет курьера | `pending_assignment` | Таймер/повторная попытка |
-| BFF упал | Клиент переподключается | Snapshot + `Last-Event-ID` |
+| BFF упал / SSE оборвался | Поток закрывается, hub теряет подписчиков | Рестарт, snapshot + `Last-Event-ID` |
 | Core read API недоступен | BFF 503 | Retry/fallback |
+| Kafka consumer lag / рестарт | Пропущенные события не реплеятся (`latest`) | Snapshot `/status` авторитетен |
+| Медленный SSE-клиент | Очередь hub'а переполнена → disconnect | Реконнект + snapshot |
+| Нет `status_changed_at` | `changedAt` для `partially_shipped` приблизителен | P1: миграция 0006 |
+| Несколько инстансов BFF | Hub не разделяется между процессами | P1: Redis pub/sub |
+
+**Realtime P1 (ADR-0012):**
+
+- `status_changed_at` в `orders` (миграция 0006) — точный `changedAt`
+  вместо эвристики `shipped_at`/`created_at`.
+- Redis pub/sub для multi-instance fan-out.
+- `fetch-event-source` на клиенте, если нужны заголовки
+  (`Last-Event-ID`/auth) поверх SSE.
+- Метрики: активные SSE-соединения, overflow подписчиков, consumer lag.
 
 ---
 
@@ -724,7 +822,7 @@ cd core && uv run uvicorn main:app --reload
 Топики создаются скриптом `infra/kafka/create-topics.sh`; состав
 синхронизирован с `contracts/topics.md` и проверяется в CI.
 
-### 14.2. Контейнеры (Phase 1)
+### 14.2. Контейнеры
 
 - `core` — FastAPI + consumers + outbox relay.
 - `customer-bff`, `seller-bff`, `courier-bff` — отдельные контейнеры.
@@ -734,33 +832,37 @@ cd core && uv run uvicorn main:app --reload
 ### 14.3. CI
 
 - `ruff`, `mypy`, `import-linter`, `pytest` для `core`.
-- Contract-тесты JSON Schema.
+- `ruff`/`mypy` для `clients/*` и `packages/*`.
+- Contract-проверки (`scripts/check_contracts.py`): JSON Schema, OpenAPI,
+  манифесты, топики.
 - E2E на testcontainers (Kafka + Postgres).
-- Phase 1: расширить на `clients/*` и `packages/*`.
+- `docker compose config`/`build`.
+- Phase 7: зелёный прогон на GitHub Actions — критерий выхода.
 
 ---
 
 ## 15. Текущее состояние и цель MVP
 
-| Область | Сейчас | Цель MVP | Фаза |
+| Область | Сейчас (as-built) | Цель MVP | Фаза |
 |---|---|---|---|
-| Orders create/ship | Есть | Есть + delivered | 4–6 |
+| Orders create/ship/deliver | Есть | Есть | 4–6 |
 | Catalog write | Есть | Есть | — |
-| Catalog read | Нет | Read API + BFF | 2 |
-| Cart | Нет | Клиентская | 3 |
-| Checkout | Нет | BFF → Kafka | 3 |
-| Order status read | Нет | Read API + BFF | 6 |
-| Realtime | Нет | SSE | 6 |
-| Seller BFF | Нет | Сервис + endpoints | 4 |
-| Courier BFF | Нет | Сервис + endpoints | 5 |
-| Delivery | Пусто | Модуль + миграция | 5 |
-| Auth | Нет | Stub-заголовки | 1–3 |
-| Read API | Нет | HTTP `/api/v1` | 2–6 |
-| bff-kit | Рантайм BFF | Рантайм BFF | 1 |
-| Contracts | JSON Schema + OpenAPI | JSON Schema + OpenAPI | 0 |
+| Catalog read | Read API + customer BFF | Read API + BFF | 2–6 |
+| Cart | Клиентская | Клиентская | 3 |
+| Checkout | BFF → Kafka | BFF → Kafka | 3–6 |
+| Order status read | Read API + BFF | Read API + BFF | 6 |
+| Realtime | SSE + hub (snapshot/live) | SSE | 6–7 |
+| Seller BFF | Сервис + endpoints | Сервис + endpoints | 4–6 |
+| Courier BFF | Сервис + endpoints | Сервис + endpoints | 5–6 |
+| Delivery | Модуль + миграция 0005 | Модуль + миграция | 5–6 |
+| Auth | Stub-заголовки | Stub-заголовки | 1–3 |
+| Read API | HTTP `/api/v1` | HTTP `/api/v1` | 2–6 |
+| bff-kit | Рантайм BFF (producer, consumer, SSE) | Рантайм BFF | 1–6 |
+| Contracts | JSON Schema + OpenAPI + проверки | JSON Schema + OpenAPI | 0–7 |
 | Schema Registry | Контейнер (profile) | Не используется | — |
 | Topics | Синхронизированы | Синхронизированы | 1 |
-| CI | Workspace + e2e | Workspace + e2e | 1 |
+| E2E | Базовые сценарии (Phase 7 — полный §5) | Полный §5 | 7 |
+| CI | Workspace + e2e + compose | Зелёный | 1–7 |
 
 ---
 
@@ -785,7 +887,9 @@ cd core && uv run uvicorn main:app --reload
 | Oversell из-за отсутствия резервирования | Среднее | Принять в MVP; future reserve-stock |
 | `partially_shipped` усложняет UI | Низкое | MVP-демо с одним продавцом; UI показывает детали |
 | Eventual consistency | Низкое | SSE + polling; 202 |
-| Один инстанс BFF для SSE | Среднее | MVP; future Redis pub/sub |
+| Один инстанс BFF для SSE | Среднее | P0 in-memory hub; unique group per instance; P1 Redis pub/sub (ADR-0012) |
+| Нет Kafka-replay для SSE | Низкое | Snapshot `/status` при connect/reconnect (ADR-0012) |
+| Приблизительный `changedAt` для `partially_shipped` | Низкое | P1: `status_changed_at` (миграция 0006) |
 | PII в Kafka | Среднее | ACL/retention; не логировать |
 | Read API — единая точка | Среднее | Индексы, кэш (future) |
 | Нет retry перед DLQ | Низкое | Future retry-топик |
@@ -808,6 +912,7 @@ cd core && uv run uvicorn main:app --reload
 | [0009](./adr/0009-bff-core-integration.md) | BFF ↔ core |
 | [0010](./adr/0010-cart-pricing-delivery-address.md) | Корзина/цена/адрес |
 | [0011](./adr/0011-schema-registry.md) | JSON vs Schema Registry |
+| [0012](./adr/0012-realtime-status-hub.md) | In-memory realtime status hub |
 
 ---
 

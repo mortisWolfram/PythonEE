@@ -44,3 +44,25 @@ async def test_distinct_ids_independent(
     await store.mark_processed(a)
     assert await store.is_processed(a) is True
     assert await store.is_processed(b) is False
+
+
+async def test_scopes_are_independent(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Two consumers of the same topic must both process the same message."""
+    delivery = PostgresIdempotencyStore(
+        session_factory, scope="delivery.order-placed"
+    )
+    notifications = PostgresIdempotencyStore(
+        session_factory, scope="notifications.order-placed"
+    )
+    mid = uuid4()
+
+    await delivery.mark_processed(mid)
+
+    assert await delivery.is_processed(mid) is True
+    assert await notifications.is_processed(mid) is False
+
+    await notifications.mark_processed(mid)
+    assert await notifications.is_processed(mid) is True
+

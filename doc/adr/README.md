@@ -18,6 +18,7 @@
 | [0009](./0009-bff-core-integration.md) | Транспорт BFF ↔ core | Accepted |
 | [0010](./0010-cart-pricing-delivery-address.md) | Корзина, цена, адрес доставки | Accepted |
 | [0011](./0011-schema-registry.md) | JSON vs Schema Registry в MVP | Accepted |
+| [0012](./0012-realtime-status-hub.md) | In-memory realtime status hub | Accepted, amends 0009 |
 
 ## Соглашения
 

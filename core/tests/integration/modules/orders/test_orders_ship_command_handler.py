@@ -145,11 +145,20 @@ async def test_ship_envelope_emits_order_shipped_outbox(
 
     assert order.status == "shipped"
     assert order.shipped_at is not None
-    assert len(outbox) == 1
-    msg = outbox[0]
-    assert msg.event_type == "orders.events.order-shipped"
-    assert msg.topic == "orders.events.order-shipped.v1"
-    assert msg.aggregate_id == str(order_id)
-    assert msg.payload["causation_id"] == str(ship_envelope.message_id)
-    assert msg.payload["payload"]["orderId"] == str(order_id)
-    assert msg.payload["payload"]["sellerId"] == str(seller)
+    assert order.version == 2
+    assert len(outbox) == 2
+
+    by_type = {msg.event_type: msg for msg in outbox}
+    shipped_msg = by_type["orders.events.order-shipped"]
+    assert shipped_msg.topic == "orders.events.order-shipped.v1"
+    assert shipped_msg.aggregate_id == str(order_id)
+    assert shipped_msg.payload["causation_id"] == str(ship_envelope.message_id)
+    assert shipped_msg.payload["payload"]["orderId"] == str(order_id)
+    assert shipped_msg.payload["payload"]["sellerId"] == str(seller)
+    assert shipped_msg.payload["payload"]["orderStatus"] == "shipped"
+
+    changed_msg = by_type["orders.events.order-status-changed"]
+    assert changed_msg.topic == "orders.events.order-status-changed.v1"
+    assert changed_msg.payload["payload"]["fromStatus"] == "new"
+    assert changed_msg.payload["payload"]["toStatus"] == "shipped"
+    assert changed_msg.payload["payload"]["version"] == 2

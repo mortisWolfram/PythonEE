@@ -48,6 +48,9 @@ class _Storage:
         self.rollbacks = 0
         self.conflict_on_add = False
         self.conflict_on_commit = False
+        # Set to a non-IntegrityError to emulate an infrastructure failure
+        # (DB down, network blip, ...) instead of a unique-constraint clash.
+        self.fail_commit_with: Exception | None = None
 
 
 class _FakeOrderRepository(OrderRepository):
@@ -67,11 +70,17 @@ class _FakeOrderRepository(OrderRepository):
     async def get(self, id: OrderId) -> Order | None:
         return self._s.orders.get(id.value)
 
+    async def get_for_update(self, id: OrderId) -> Order | None:
+        return self._s.orders.get(id.value)
+
     async def get_or_raise(self, id: OrderId) -> Order:
         order = await self.get(id)
         if order is None:
             raise LookupError(str(id.value))
         return order
+
+    async def list_page(self, **kwargs: object) -> tuple[list[Order], int]:
+        return [], 0
 
 
 class _FakeOutboxRepository(OutboxRepository):
@@ -92,12 +101,19 @@ class _FakeOutboxRepository(OutboxRepository):
 
 
 class _FakeUoW(OrderUnitOfWork):
+    """In-memory transaction: state is snapshotted on enter and restored on
+    a raised exit, mirroring what a real ``ROLLBACK`` does."""
+
     def __init__(self, storage: _Storage) -> None:
         self._storage = storage
         self._orders = _FakeOrderRepository(storage)
         self._outbox = _FakeOutboxRepository(storage)
+        self._snapshot_orders: dict[UUID, Order] = {}
+        self._snapshot_messages: list[OutboxMessage] = []
 
     async def __aenter__(self) -> Self:
+        self._snapshot_orders = dict(self._storage.orders)
+        self._snapshot_messages = list(self._storage.messages)
         return self
 
     async def __aexit__(
@@ -108,6 +124,10 @@ class _FakeUoW(OrderUnitOfWork):
     ) -> None:
         if exc_type is not None:
             self._storage.rollbacks += 1
+            self._storage.orders.clear()
+            self._storage.orders.update(self._snapshot_orders)
+            self._storage.messages.clear()
+            self._storage.messages.extend(self._snapshot_messages)
 
     @property
     def orders(self) -> OrderRepository:
@@ -118,6 +138,8 @@ class _FakeUoW(OrderUnitOfWork):
         return self._outbox
 
     async def commit(self) -> None:
+        if self._storage.fail_commit_with is not None:
+            raise self._storage.fail_commit_with
         if self._storage.conflict_on_commit:
             from sqlalchemy.exc import IntegrityError
 
@@ -642,3 +664,35 @@ async def test_integrity_conflict_at_commit_is_treated_as_duplicate() -> None:
     assert storage.messages == []  # outbox write was rolled back
     assert storage.rollbacks == 1
     assert storage.commits == 0
+
+
+async def test_non_integrity_error_propagates_and_rolls_back_whole_uow() -> None:
+    """A commit failure that is *not* an IntegrityError is not a duplicate.
+
+    ``CreateOrderHandler`` only swallows ``IntegrityError`` (the unique
+    ``order_id`` race). Any other infrastructure failure must bubble up and
+    the whole unit of work — the order row *and* the outbox row — must be
+    discarded, because the outbox message only exists inside that
+    transaction (docs/architecture.md §5.4).
+    """
+    storage = _Storage()
+    storage.fail_commit_with = RuntimeError("database is gone")
+    product_id = uuid4()
+    order_id = uuid4()
+    catalog = _FakeCatalog([_snapshot(product_id)])
+    handler = _make_handler(storage, catalog)
+
+    with pytest.raises(RuntimeError, match="database is gone"):
+        await handler.handle(
+            _command(
+                order_id=order_id,
+                items=(CreateOrderItemInput(product_id=product_id, quantity=1),),
+            )
+        )
+
+    assert storage.commits == 0
+    assert storage.rollbacks == 1
+    assert storage.orders == {}  # the aggregate write did not survive
+    assert storage.messages == []  # neither did the outbox message
+    # ...and the failure was not mistaken for a replayed order id: nothing
+    # was recorded, so a genuine retry will be free to create the order.

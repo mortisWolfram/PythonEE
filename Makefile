@@ -1,5 +1,5 @@
-.PHONY: help up down logs ps sync migrate topics topics-list contracts test \
-        test-unit test-integration test-e2e test-bff lint fmt typecheck check clean
+.PHONY: help up down logs ps sync migrate topics topics-list contracts seed demo \
+        test test-unit test-integration test-e2e test-bff lint fmt typecheck check clean
 
 COMPOSE = docker compose
 CORE    = cd core &&
@@ -12,6 +12,8 @@ help:
 	@echo "topics            create/verify Kafka topics"
 	@echo "topics-list       list Kafka topics"
 	@echo "contracts         validate JSON Schema/OpenAPI/manifests/topics"
+	@echo "seed              seed demo users/products"
+	@echo "demo              run the end-to-end demo via BFFs"
 	@echo "test              run all tests"
 	@echo "test-unit         core unit tests"
 	@echo "test-integration  core integration tests"
@@ -48,6 +50,12 @@ topics-list:
 
 contracts:
 	uv run python scripts/check_contracts.py
+
+seed:
+	uv run python scripts/seed_demo.py
+
+demo:
+	uv run python scripts/demo_flow.py
 
 test:
 	uv run pytest

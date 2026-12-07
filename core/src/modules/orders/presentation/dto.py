@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import datetime
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -71,3 +72,14 @@ class ShipOrderPayloadDTO(BaseModel):
 
     order_id: UUID = Field(alias="orderId")
     seller_id: UUID = Field(alias="sellerId")
+
+
+class DeliveryCompletedPayloadDTO(BaseModel):
+    """``delivery.events.delivery-completed.v1`` payload (wire: camelCase)."""
+
+    model_config = ConfigDict(frozen=True, populate_by_name=True, extra="forbid")
+
+    delivery_id: UUID = Field(alias="deliveryId")
+    order_id: UUID = Field(alias="orderId")
+    courier_id: UUID = Field(alias="courierId")
+    delivered_at: datetime = Field(alias="deliveredAt")

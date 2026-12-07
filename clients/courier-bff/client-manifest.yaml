@@ -13,7 +13,7 @@ kafka:
   subscribes:
     - topic: delivery.events.delivery-assigned.v1
       type: delivery.events.delivery-assigned
-      group: courier-bff.realtime.local
+      group: courier-bff.realtime.<instance>
   replies: []
 
 read_models:

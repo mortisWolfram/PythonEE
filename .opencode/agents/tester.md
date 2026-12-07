@@ -1,7 +1,7 @@
 ---
 description: "Тестировщик: пишет тесты, проверяет граничные случаи, сообщает о багах"
 model: "opencode/mimo-v2.6-flash-free"
-mode: "primary"
+mode: "all"
 temperature: 0.05
 ---
 

@@ -7,6 +7,7 @@ import structlog
 from sqlalchemy.exc import IntegrityError
 
 from modules.orders.application.commands import (
+    CompleteOrderDelivery,
     CreateOrder,
     CreateOrderItemInput,
     ShipOrder,
@@ -21,6 +22,7 @@ from modules.orders.application.ports import ProductCatalogPort
 from modules.orders.application.unit_of_work import OrderUnitOfWork
 from modules.orders.domain.entities import Order, OrderItem
 from modules.orders.domain.exceptions import (
+    CannotDeliverOrderError,
     EmptyOrderError,
     InvalidOrderItemError,
     OrderNotFoundError,
@@ -29,6 +31,7 @@ from modules.orders.domain.value_objects import (
     CustomerId,
     Money,
     OrderId,
+    OrderStatus,
     ProductId,
     ProductName,
     SellerId,
@@ -175,7 +178,7 @@ class ShipOrderHandler(CommandHandler[ShipOrder]):
 
     async def handle(self, command: ShipOrder) -> None:
         async with self._uow_factory() as uow:
-            order = await uow.orders.get(OrderId(command.order_id))
+            order = await uow.orders.get_for_update(OrderId(command.order_id))
             if order is None:
                 raise OrderNotFoundError(str(command.order_id))
 
@@ -198,6 +201,59 @@ class ShipOrderHandler(CommandHandler[ShipOrder]):
             "order_shipped",
             order_id=str(command.order_id),
             seller_id=str(command.seller_id),
+            message_id=str(command.message_id),
+            correlation_id=str(command.correlation_id),
+        )
+
+
+class OrderDeliveryCompletedHandler(CommandHandler[CompleteOrderDelivery]):
+    """Translate a completed delivery into the ``delivered`` order status."""
+
+    def __init__(self, uow_factory: Callable[[], OrderUnitOfWork]) -> None:
+        self._uow_factory = uow_factory
+
+    async def handle(self, command: CompleteOrderDelivery) -> None:
+        async with self._uow_factory() as uow:
+            order = await uow.orders.get_for_update(OrderId(command.order_id))
+            if order is None:
+                raise OrderNotFoundError(str(command.order_id))
+            if order.tenant_id not in (None, command.tenant_id):
+                # Do not leak the existence of another tenant's order.
+                raise OrderNotFoundError(str(command.order_id))
+
+            if order.status is OrderStatus.DELIVERED:
+                log.info(
+                    "order_delivery_duplicate",
+                    order_id=str(command.order_id),
+                    message_id=str(command.message_id),
+                    correlation_id=str(command.correlation_id),
+                )
+                return
+            if order.status is not OrderStatus.SHIPPED:
+                raise CannotDeliverOrderError(
+                    f"order {command.order_id} is not shipped "
+                    f"(status={order.status})"
+                )
+
+            order.deliver(command.courier_id, command.delivered_at)
+            await uow.orders.update(order)
+
+            for event in order.pull_events():
+                await uow.outbox.add(
+                    to_outbox(
+                        event,
+                        aggregate_id=str(order.id.value),
+                        correlation_id=command.correlation_id,
+                        causation_id=command.message_id,
+                        tenant_id=command.tenant_id,
+                    )
+                )
+            await uow.commit()
+
+        log.info(
+            "order_delivered",
+            order_id=str(command.order_id),
+            courier_id=str(command.courier_id),
             message_id=str(command.message_id),
             correlation_id=str(command.correlation_id),
         )

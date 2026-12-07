@@ -125,8 +125,10 @@ new ──ship (все)───────────────────
 - повторная отгрузка того же продавца;
 - отгрузка чужих позиций.
 
-> В коде сейчас `CREATED`; на границе API/событий он мапится в `new`.
-> `DELIVERED` и `delivered_at` добавляются в Phase 5–6.
+> As-built: в домене `OrderStatus.CREATED` по-прежнему мапится в `new`
+> (`to_wire`); `DELIVERED` и `delivered_at` реализованы (ADR-0007,
+> миграции `0004`/`0005`). `version` используется как оптимистическая
+> блокировка и как идентификатор SSE-события.
 
 ---
 
@@ -346,6 +348,14 @@ sequenceDiagram
 - When клиент поллит `GET /customer/orders/{id}`,
 - Then видит актуальный статус.
 
+**Статус реалтайма (as-built):**
+
+| AC | Статус | Реализация и покрытие |
+|---|---|---|
+| AC-17 | Реализовано | Core: `GET /api/v1/orders/{orderId}` с проверкой владения (`core/src/modules/orders/presentation/http.py`). BFF: `GET /customer/orders/{orderId}` (`clients/customer-bff/src/customer_bff/orders.py`). Тесты: `core/tests/integration/modules/orders/test_orders_read_api.py`, `clients/customer-bff/tests/test_order_read.py`. E2E — Phase 7. |
+| AC-18 | Реализовано | SSE-endpoint `GET /customer/orders/{orderId}/stream`; snapshot из core `GET /api/v1/orders/{orderId}/status`; `Last-Event-ID` = `version`, дедуп по версии, heartbeat 15 c. Код: `clients/customer-bff/src/customer_bff/orders.py`, `.../realtime/hub.py`, `.../realtime/consumer.py`. Тесты: `clients/customer-bff/tests/test_order_stream.py`, `.../test_realtime.py`. Полный e2e со сменой `new → shipped → delivered` — Phase 7. |
+| AC-19 | Реализовано (серверная часть) | Fallback-чтение опирается на `GET /customer/orders/{orderId}` (тот же код и тесты, что AC-17). Интервальный polling — поведение SPA (целевое для Phase 7); серверный контракт уже позволяет его без SSE. |
+
 ### 6.7. Надёжность и безопасность
 
 **AC-20. Идемпотентность команд**
@@ -370,6 +380,50 @@ sequenceDiagram
 
 ---
 
+## Phase 7 — верификация и демо-готовность (as-built)
+
+**Цель:** подтвердить, что MVP работает не только на unit/integration-уровне,
+а сквозным сценарием §5 через реальные Kafka/Postgres/BFF, и подготовить
+повторяемое демо и зелёный CI.
+
+**Состав Phase 7:**
+
+1. **E2E.** Набор `core/tests/e2e/` доводится до полного сценария §5:
+   checkout через customer BFF → seller ship → delivery → courier delivered →
+   SSE/`GET` статуса. Уже есть:
+   [`test_order_flow.py`](../core/tests/e2e/test_order_flow.py) (Kafka-уровень),
+   [`test_checkout_via_bff.py`](../core/tests/e2e/test_checkout_via_bff.py),
+   [`test_seller_flow_via_bff.py`](../core/tests/e2e/test_seller_flow_via_bff.py).
+   Courier/SSE-плечи и полный сквозной прогон добавляются в Phase 7.
+2. **Demo.** Идемпотентный seed (`scripts/seed_demo.py`) и пошаговый
+   README-сценарий на чистой БД; повторение демо — ≤ 10 минут.
+3. **Contract.** `scripts/check_contracts.py` проверяет JSON Schema,
+   `$ref`, `bff-openapi.yaml`, манифесты и синхронизацию топиков.
+4. **CI.** `.github/workflows/ci.yml`: workspace (ruff/mypy/import-linter/
+   unit/contracts), e2e (testcontainers Kafka + Postgres), compose build.
+5. **Docs.** As-built `architecture.md` §8 и §12, ADR-0012, статусы
+   AC-17/18/19, этот раздел.
+
+**Definition of Done Phase 7:**
+
+- [x] Seed/demo-данные реализованы и идемпотентны
+  ([`scripts/seed_demo.py`](../scripts/seed_demo.py),
+  [`test_seed_demo.py`](../core/tests/integration/test_seed_demo.py)).
+- [x] Contract-проверки проходят: `python scripts/check_contracts.py` — 6/6.
+- [x] E2E-каркас на testcontainers и базовые сценарии (order flow,
+  checkout через BFF, seller через BFF) есть.
+- [x] E2E полного §5 через три BFF, включая courier/delivery и SSE
+  (`new → shipped → delivered`), на чистой БД:
+  [`test_mvp_flow_via_bff.py`](../core/tests/e2e/test_mvp_flow_via_bff.py).
+- [x] Демо-сценарий в корневом README повторяется за ≤ 10 минут:
+  `docker compose up -d --build` → `seed_demo.py` → `demo_flow.py`
+  (проверено на compose-стеке, ≈ 5 с после старта).
+- [x] CI-команды зелёные локально (ruff, mypy, unit/contract, integration,
+  e2e, compose build); прогон GitHub Actions — после пуша.
+- [x] Документация as-built: realtime, ограничения, ADR-0012, статусы AC.
+- [x] Приёмка P0/P1 и фиксация остаточных P1-задач (Redis pub/sub,
+  `status_changed_at`, `fetch-event-source`, метрики).
+
 ## 7. Definition of Done (MVP)
 
 MVP считается выполненным, когда:
@@ -377,43 +431,47 @@ MVP считается выполненным, когда:
 ### 7.1. Документация
 
 - [x] `contracts/topics.md` синхронизирован с `create-topics.sh`.
-- [x] `architecture.md` отражает read path, realtime, auth, BFF↔core, DLQ.
-- [x] ADR 0007–0011 приняты; ADR приведены к единой папке и нумерации.
+- [x] `architecture.md` отражает read path, realtime, auth, BFF↔core, DLQ;
+  §8/§12 обновлены по as-built, добавлен ADR-0012.
+- [x] ADR 0007–0012 приняты; ADR приведены к единой папке и нумерации.
 - [x] `contracts/bff-openapi.yaml` создан.
 - [x] JSON Schema событий/команд и `manifest.schema.json` созданы.
 - [x] `contracts/topics.md` синхронизирован с `create-topics.sh` (Phase 1).
 
 ### 7.2. Код
 
-- [ ] Core read API (`/api/v1/...`) реализован.
-- [ ] `delivery` модуль реализован; миграции применены.
-- [ ] `customer-bff`, `seller-bff`, `courier-bff` реализованы.
+- [x] Core read API (`/api/v1/...`) реализован.
+- [x] `delivery` модуль реализован; миграции применены.
+- [x] `customer-bff`, `seller-bff`, `courier-bff` реализованы.
 - [x] `bff-kit` реализован в объёме §10.3 architecture.
-- [ ] SSE-статус работает.
-- [ ] Auth-stub и проверка видимости.
-- [ ] Seed/demo-скрипт.
+- [x] SSE-статус работает (snapshot + live, `Last-Event-ID`, heartbeat).
+- [x] Auth-stub и проверка видимости.
+- [x] Seed/demo-скрипт (`scripts/seed_demo.py`).
 
 ### 7.3. Тесты
 
-- [ ] Unit: домен, handlers, BFF-маппинг.
-- [ ] Integration: репозитории, outbox, idempotency, delivery.
-- [ ] E2E: полный сценарий §5.
-- [ ] Contract: JSON Schema + OpenAPI + manifest.
-- [ ] Негативные: чужие заказы/доставки, повторные команды, DLQ.
+- [x] Unit: домен, handlers, BFF-маппинг.
+- [x] Integration: репозитории, outbox, idempotency, delivery.
+- [x] E2E: базовые сценарии order flow, checkout через BFF, seller через BFF.
+- [x] E2E: полный сценарий §5 через три BFF + SSE
+  (`test_mvp_flow_via_bff.py`).
+- [x] Contract: JSON Schema + OpenAPI + manifest.
+- [x] Негативные: чужие заказы/доставки, повторные команды, DLQ.
 
 ### 7.4. Эксплуатация
 
 - [x] `docker compose` поднимает core + BFF + инфраструктуру.
 - [x] Топики создаются автоматически/скриптом.
-- [ ] CI зелёный (lint, types, tests, contracts).
+- [x] CI-команды зелёные локально (lint, types, tests, contracts, e2e,
+  compose build); workflow готов, прогон GitHub Actions — после пуша.
 - [x] README с быстрым стартом и демо-сценарием.
 
 ### 7.5. Приёмка
 
-- [ ] Все AC §6 проходят.
-- [ ] E2E-сценарий §5 проходит на чистой БД.
-- [ ] Нет P0/P1 дефектов.
-- [ ] Демо можно повторить по README за ≤ 10 минут.
+- [x] Все AC §6 проходят (реализация + приёмочный прогон).
+- [x] E2E-сценарий §5 проходит на чистой БД.
+- [x] Нет известных P0-дефектов; остаточные P1 зафиксированы в §8.
+- [x] Демо можно повторить по README за ≤ 10 минут.
 
 ---
 
@@ -428,14 +486,19 @@ MVP считается выполненным, когда:
    команды, ядро отклоняет команду в DLQ — синхронного ответа клиенту нет.
 4. **Нет оплаты.** Заказ создаётся без платежа.
 5. **Auth-stub.** Заголовки вместо JWT; production — future.
-6. **SSE, не WebSocket.** Один инстанс BFF на кабинет.
+6. **SSE, не WebSocket.** Один инстанс BFF на кабинет; hub in-memory,
+  без persistent-проекции в BFF (ADR-0012).
 7. **JSON, не Protobuf.** Schema Registry не используется.
 8. **Одна доставка на заказ.** Частичные отгрузки не создают отдельные
    доставки.
 9. **PII в событиях.** Адрес/телефон в `order-placed` для проекции
-   delivery; retention/ACL — Phase 1+.
+   delivery; retention/ACL — future.
 10. **Целевые задержки:** p95 read < 300 мс, p95 статус после команды < 2 с
     (локально).
+11. **Realtime P0:** события не реплеятся при рестарте BFF; авторитетный
+    snapshot при reconnect компенсирует пропуски. `changedAt` для
+    `partially_shipped` приблизителен; точный `status_changed_at` —
+    P1 (ADR-0012).
 
 ---
 
@@ -443,6 +506,7 @@ MVP считается выполненным, когда:
 
 - [architecture.md](./architecture.md)
 - [ADR index](./adr/README.md)
+- [ADR-0012: realtime status hub](./adr/0012-realtime-status-hub.md)
 - [BFF OpenAPI](./contracts/bff-openapi.yaml)
 - [Core read API](./contracts/core-read-api.md)
 - [Event contracts](./contracts/events/README.md)
