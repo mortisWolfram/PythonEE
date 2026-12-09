@@ -48,7 +48,7 @@ export function validateCheckout(values: CheckoutValues): Record<string, string>
   if (!/^\+?[0-9]{7,15}$/.test(values.recipientPhone.trim())) {
     errors.recipientPhone = 'Телефон: 7–15 цифр, опционально с «+» в начале';
   }
-  if (values.comment.length > 1000) {
+  if (values.comment.trim().length > 1000) {
     errors.comment = 'Комментарий: не более 1000 символов';
   }
 

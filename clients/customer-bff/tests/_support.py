@@ -60,6 +60,15 @@ def order_body() -> dict[str, Any]:
     }
 
 
+def order_list_page() -> dict[str, Any]:
+    return {
+        "items": [order_body()],
+        "page": 1,
+        "pageSize": 20,
+        "total": 1,
+    }
+
+
 def status_body(
     *,
     version: int = 3,
@@ -82,10 +91,12 @@ class FakeCore:
         *,
         order: Any = None,
         status: Any = None,
+        page: Any = None,
         error: ProblemError | None = None,
     ) -> None:
         self.order = order
         self.status = status
+        self.page = page
         self.error = error
         self.calls: list[dict[str, Any]] = []
 
@@ -109,6 +120,8 @@ class FakeCore:
             raise self.error
         if path.endswith("/status"):
             return self.status
+        if path == "/api/v1/orders":
+            return self.page
         return self.order
 
 
