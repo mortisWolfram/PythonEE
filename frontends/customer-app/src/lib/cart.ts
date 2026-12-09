@@ -10,7 +10,7 @@ export interface CartItem {
 
 export type Cart = Record<string, CartItem>;
 
-export type CartError = 'quantity_limit' | 'items_limit';
+export type CartError = 'quantity_limit' | 'items_limit' | 'invalid_item';
 
 export interface CartResult {
   cart: Cart;
@@ -42,6 +42,14 @@ export function addItem(
   input: { productId: string; name: string; unitAmount: string; currency: string },
   quantity = 1,
 ): CartResult {
+  if (
+    !input.productId.trim() ||
+    !input.name.trim() ||
+    !AMOUNT_RE.test(input.unitAmount) ||
+    !CURRENCY_RE.test(input.currency)
+  ) {
+    return { cart, error: 'invalid_item' };
+  }
   const qty = normalizeQuantity(quantity);
   const existing = cart[input.productId];
 
@@ -71,8 +79,9 @@ export function addItem(
 export function updateQuantity(cart: Cart, productId: string, quantity: number): CartResult {
   if (!cart[productId]) return { cart };
   if (!Number.isFinite(quantity)) return { cart };
-  if (quantity <= 0) return { cart: removeItem(cart, productId) };
-  return setQuantity(cart, productId, Math.floor(quantity));
+  const normalized = Math.floor(quantity);
+  if (normalized <= 0) return { cart: removeItem(cart, productId) };
+  return setQuantity(cart, productId, normalized);
 }
 
 export function removeItem(cart: Cart, productId: string): Cart {
@@ -93,7 +102,9 @@ export function parseCart(raw: string | null): Cart {
   if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return {};
 
   const result: Cart = {};
+  let kept = 0;
   for (const value of Object.values(parsed as Record<string, unknown>)) {
+    if (kept >= MAX_ITEMS) break;
     if (typeof value !== 'object' || value === null || Array.isArray(value)) continue;
     const item = value as Record<string, unknown>;
     const { productId, name, quantity, addedUnitAmount, currency } = item;
@@ -111,6 +122,7 @@ export function parseCart(raw: string | null): Cart {
       addedUnitAmount,
       currency,
     };
+    kept += 1;
   }
   return result;
 }

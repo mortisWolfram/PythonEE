@@ -1,0 +1,39 @@
+import { parseAmount, type components } from '@python-ee/frontend-kit';
+
+export type SellerOrder = components['schemas']['SellerOrder'];
+export type OrderStatus = components['schemas']['OrderStatus'];
+
+/** Статусы, доступные в фильтре списка заказов продавца. */
+export const SELLER_STATUS_FILTERS: readonly OrderStatus[] = [
+  'new',
+  'partially_shipped',
+  'shipped',
+  'delivered',
+];
+
+/** Отгрузка доступна только для активных заказов, где есть неотгруженная позиция. */
+export function canShip(order: SellerOrder): boolean {
+  const isActive = order.status === 'new' || order.status === 'partially_shipped';
+  return isActive && order.items.some((item) => !item.shipped);
+}
+
+/** Сумма по позициям продавца в целых копейках (без float-арифметики). */
+export function sellerTotalKopecks(order: SellerOrder): number {
+  return order.items.reduce(
+    (total, item) => total + parseAmount(item.unitPrice.amount) * item.quantity,
+    0,
+  );
+}
+
+/** Все позиции заказа отгружены (пустой заказ не считается завершённым). */
+export function isShipSettled(order: SellerOrder): boolean {
+  return order.items.length > 0 && order.items.every((item) => item.shipped);
+}
+
+/** Валидирует значение `status` из URL; мусор превращается в `null`. */
+export function parseStatusFilter(raw: string | null): OrderStatus | null {
+  if (!raw) return null;
+  return (SELLER_STATUS_FILTERS as readonly string[]).includes(raw)
+    ? (raw as OrderStatus)
+    : null;
+}

@@ -2,10 +2,16 @@
 
 > Документ для загрузки в агента-разработчика.
 >
-> **Версия:** 1.1 · **Дата:** 2026-12-07 · **Статус:** Active (as-built)
+> **Версия:** 1.2 · **Дата:** 2026-12-09 · **Статус:** Active (as-built)
 > **Ветка:** `Front` · **Репозиторий:** https://github.com/mortisWolfram/PythonEE
 >
 > **Changelog:**
+> - **1.2** — F0 закрыт, F1 (customer) реализован и проверен сквозным сценарием:
+>   корзина, checkout, список заказов, карточка заказа + SSE (`new → shipped → delivered`).
+>   Добавлен `GET /customer/orders` в customer-bff; identity-зависимый кэш запросов;
+>   уточнены правила корзины (валидация входа, нормализация количества) и polling на 4xx.
+>   SSE открывается только после успешного snapshot (защита от ложного `404` сразу после
+>   checkout); пополнение регрессионных тестов до 83.
 > - **1.1** — as-built после Phase 6–7: BFF read/SSE, seller, courier, delivery и compose
 >   реализованы; актуализированы блокеры, состояние кода и план F0–F5.
 > - **1.0** — исходный паспорт фронтенда.
@@ -115,7 +121,7 @@ BFF доверяет заголовкам (без логина/регистра�
 
 Фронт хранит identity в `localStorage` под ключом `python-ee.identity`. `DevAuthBar` позволяет менять `userId`/`role`/`tenantId` в dev.
 
-### 3.4. Статус BFF (as-built на 2026-12-07)
+### 3.4. Статус BFF (as-built на 2026-12-09)
 
 | Компонент | Статус | Что реализовано |
 |---|---|---|
@@ -130,9 +136,10 @@ BFF доверяет заголовкам (без логина/регистра�
 **Docker Compose:** собирается и поднимается healthy; seed + demo-сценарий проходят.
 Ограничение: `core/.pytest_cache` и другие кэши исключены через `**/...` в `.dockerignore`.
 
-**Frontend (as-built):** существует только `frontends/customer-app` и
-`packages/frontend-kit`; каркас **не собирается** (`npm run typecheck` падает).
-Подробности — §10.1.
+**Frontend (as-built на 2026-12-09):** `packages/frontend-kit` и `frontends/customer-app`
+собираются, гейты `lint`/`typecheck`/`test`/`build` зелёные. F1 (customer) реализован:
+каталог → товар → корзина → checkout → список заказов → карточка заказа с SSE.
+`frontends/seller-app` и `frontends/courier-app` появятся в F2/F3. Подробности — §10.1.
 
 ---
 
@@ -424,7 +431,9 @@ Root `package.json` — private, workspaces `["frontends/*", "packages/frontend-
 - Показывает `userId.slice(0,8)…`, `role`, `tenantId`.
 - Кнопка «Настройки» → модалка (`role="dialog"`, `aria-modal`).
 - Поля: `userId`, `role` (`<select>`), `tenantId` (пустая строка → `undefined`).
-- Сохранить: `setIdentity(draft)` → `invalidateQueries()` → перезапрос с новыми заголовками.
+- Сохранить: `setIdentity(draft)` → `ApiClientProvider` очищает кэш запросов
+  (`queryClient.clear()`) → перезапрос с новыми заголовками. `queryKey` всех запросов
+  включает `identityKey` (`userId:role:tenantId`), поэтому данные другой роли не переиспользуются.
 - Дефолты по приложениям: customer — `CUSTOMER_ID` / `customer`; seller — `SELLER_ID` / `seller`; courier — `COURIER_ID` / `courier`.
 
 ### 8.4. Корзина (customer-app)
@@ -435,6 +444,11 @@ Root `package.json` — private, workspaces `["frontends/*", "packages/frontend-
 - **Слияние дублей** (как в бэкенде): два add одного productId → одна позиция с суммой quantity.
 - **Лимит `quantity ≤ 1000`** на позицию (OpenAPI `CreateOrderItem.quantity.maximum`).
 - **Лимит `items ≤ 100`** на заказ (OpenAPI `CreateOrderRequest.items.maxItems`).
+- **Валидация входа `addItem`:** `productId`/`name` непустые после `trim`, `addedUnitAmount`
+  по `^\d+(\.\d{1,2})?$`, `currency` по `^[A-Z]{3}$`; иначе позиция не добавляется,
+  `lastError = 'invalid_item'` (защита от порчи `localStorage` и падения `totalKopecks`).
+- **Нормализация количества:** `Math.floor`, минимум 1; `updateQuantity ≤ 0` (включая `0.5`)
+  удаляет позицию; `> 1000` → clamp + `quantity_limit`. Позиции с `quantity = 0` невозможны.
 - Итог — в копейках (integer), вывод `"X.YY"`; `Money.amount` — десятичная **строка**, парсится без `parseFloat`-накопления ошибок.
 - `addedUnitAmount` нужен, чтобы предупредить, если цена изменилась: `CartPage` одним запросом
   `GET /customer/catalog?pageSize=100` строит map по `productId` и сравнивает цены.
@@ -452,8 +466,16 @@ Root `package.json` — private, workspaces `["frontends/*", "packages/frontend-
 ### 8.6. OrderPage (customer-app)
 
 - `GET /customer/orders/{id}` — snapshot.
-- SSE через `useSSE`: `GET /customer/orders/{id}/stream`. При `open` — обновление статуса. При `error` — polling `GET /customer/orders/{id}` каждые 5 с.
+- SSE через `useSSE`: `GET /customer/orders/{id}/stream`. Поток открывается **только после
+  успешного snapshot** (`query.data`), иначе сразу после checkout можно получить ложный `404`
+  (заказ ещё не виден в read-модели), который `useSSE` считает фатальным.
+  При `open` — обновление статуса. При `error` — polling `GET /customer/orders/{id}` каждые 5 с,
+  **кроме** случая, когда snapshot уже вернул 4xx (404/403/401): такой ответ терминален,
+  polling не запускается.
 - **Merge:** событие применяется, только если `event.version > current.version`; иначе игнорируется.
+  При равной версии snapshot авторитетнее локального merge (`selectOrder`), а после применения
+  более новой версии выполняется `refetch()` для подтягивания полного snapshot
+  (`items[].shipped`, `shippedAt`, `deliveredAt`).
 - Степпер статуса: `new → partially_shipped → shipped → delivered`.
 - Показывать `createdAt`, `shippedAt`, `deliveredAt`.
 - Dev-панель показывает `Last-Event-ID` (version) и состояние SSE.
@@ -531,29 +553,42 @@ Root `package.json` — private, workspaces `["frontends/*", "packages/frontend-
 
 ## 10. Текущее состояние
 
-### 10.1. Фактическое состояние (as-built на 2026-12-07)
+### 10.1. Фактическое состояние (as-built на 2026-12-09)
 
 **Есть:**
-- Root `package.json` с workspaces `frontends/*` + `packages/frontend-kit`.
-- `eslint.config.js`, Prettier, `package-lock.json`, `node_modules`.
-- `packages/frontend-kit`: `api/client.ts`, `api/generated.ts`, `api/DevAuthProvider.tsx`,
-  `sse/useSSE.ts`, `ui/Input|PageState|ProblemView`, **пустой `ui/Button.tsx`**.
-- `frontends/customer-app`: Vite + React + TS strict + Tailwind, proxy на 8001,
-  `main.tsx`, `App.tsx`, `components/Layout|DevAuthBar`, `pages/atalogPage.tsx`.
+- Root `package.json` с workspaces `frontends/*` + `packages/frontend-kit`, ESLint, Prettier,
+  `package-lock.json`.
+- `packages/frontend-kit`: `api/client.ts` (`authHeaders`, обязательный `Idempotency-Key`,
+  `ApiError`), `api/generated.ts`, `auth/DevAuthProvider.tsx`, `sse/useSSE.ts`
+  (`reconnectKey`, backoff, fatal 401/403/404), `ui/Button|Input|PageState|ProblemView|StatusBadge`,
+  `lib/money.ts`.
+- `frontends/customer-app`: маршруты `/`, `/products/:productId`, `/cart`, `/checkout`, `/orders`,
+  `/orders/:orderId`; `CartContext` на `localStorage` (атомарный state, лимиты 100/1000,
+  валидация `invalid_item`); identity-зависимый кэш (`useIdentityKey` + инвалидация при смене
+  identity); checkout с одноразовым `Idempotency-Key`; `OrderPage` с SSE, polling и
+  snapshot-merge (`selectOrder`).
+- Тесты: **83** (customer-app 60: `cart`/`checkout`/`order`; kit 23: `money`/`client`).
+- `frontends/seller-app` и `frontends/courier-app` отсутствуют (F2/F3).
 
-**Не работает:**
-- `npm run typecheck` и `npm run build` падают (11 ошибок).
-- `index.ts` экспортирует `./auth/DevAuthProvider`, файл лежит в `./api/`.
-- `App.tsx` импортирует `./pages/CatalogPage`, файл — `atalogPage.tsx`.
-- `main.tsx` и `atalogPage.tsx` импортируют `./api/context`, файл — `src/context.tsx`.
-- `ui/Button.tsx` — 0 байт, поэтому `Button`, `ProblemView`, `useDevAuth` не резолвятся.
-- Нет тестов ни в kit, ни в приложениях.
-- Нет `seller-app` и `courier-app`.
-- `useSSE` не переподключается при смене identity (effect зависит только от `url`).
+**Проверено вживую (2026-12-08/09):**
+- каталог → товар → корзина → checkout `202` → страница заказа, корзина очищается;
+- сразу после checkout: snapshot `404 → 200` (retry), затем SSE `state: open` — поток
+  не открывается до успешного snapshot, ложный фатальный `404` исключён;
+- ship через seller-BFF → SSE «Отгружен» без перезагрузки, позиция и `shippedAt`,
+  `lastEventId: 2`;
+- deliver через courier-BFF → «Доставлен», `deliveredAt`, `lastEventId: 3`;
+- `GET /customer/orders` → список с пагинацией;
+- identity customer ↔ seller: seller получает `403`, возврат к customer — свежий список;
+- 404-заказ: `ProblemView`, polling не запускается.
+
+**Ограничения:**
+- автоматизированный Playwright full-flow — F4; SPA seller/courier — F2/F3;
+  nginx/compose для SPA и frontend CI — F5.
 
 ### 10.2. Что дальше
 
-Фазы F0–F5 — §12. Ближайшая цель — **F0: зелёный baseline**.
+F0 и F1 закрыты. Ближайшая цель — **F2: seller-app** (каркас, `OrdersPage`, `OrderPage`,
+ship из UI → `202` → статус меняется). Фазы F0–F5 — §12.
 
 ---
 
@@ -572,6 +607,10 @@ Root `package.json` — private, workspaces `["frontends/*", "packages/frontend-
 | F-B7 | Повторяемость e2e: seed не восстанавливает остатки | Повторные прогоны истощают товар |
 | F-B8 | SSE через proxy/nginx без `proxy_buffering off` | Поток буферизуется, статус не приходит |
 
+**Статус на 2026-12-09:** F-B1, F-B2 и F-B5 закрыты в F0/F1. F-B4 частично:
+тесты есть (83), frontend-CI появится в F5. F-B3 — F2/F3. F-B6 — постоянный риск:
+после изменения контракта выполнять `npm run gen:types`. F-B7 и F-B8 — F4/F5.
+
 ### 11.2. Риски фронта
 
 | # | Риск | Митигация |
@@ -589,7 +628,7 @@ Root `package.json` — private, workspaces `["frontends/*", "packages/frontend-
 | Фаза | Содержание | DoD |
 |---|---|---|
 | **F0** | Починить каркас: `Button`, пути, `CatalogPage`, тесты kit, smoke customer | `npm ci && lint && typecheck && test && build` зелёные; каталог открывается |
-| **F1** | Customer: `ProductPage`, `useCart`, `CartPage`, `CartBadge`, `CheckoutPage`, `OrdersPage`, `OrderPage` + SSE | Сквозной сценарий покупателя; Vitest + Playwright |
+| **F1** | Customer: `ProductPage`, `useCart`, `CartPage`, `CartBadge`, `CheckoutPage`, `OrdersPage`, `OrderPage` + SSE | Сквозной сценарий покупателя (ручной); Vitest |
 | **F2** | Seller: каркас, `OrdersPage`, `OrderPage`, ship | Ship из UI → `202` → статус меняется |
 | **F3** | Courier: каркас, `DeliveriesPage`, `DeliveryPage`, delivered | Delivered из UI → `202` → статус меняется |
 | **F4** | Playwright full-flow на compose | Customer → seller → courier → customer SSE |
@@ -597,6 +636,9 @@ Root `package.json` — private, workspaces `["frontends/*", "packages/frontend-
 
 **Порядок:** F0 → F1 → F2 → F3 → F4 → F5. Docker/CI — после UI-фаз (решение
 зафиксировано 2026-12-07).
+
+**Состояние на 2026-12-09:** F0 ✅, F1 ✅ (83 теста, сквозной сценарий проверен),
+F2–F5 ⏳.
 
 ---
 

@@ -5,6 +5,7 @@ import { DevAuthProvider } from '@python-ee/frontend-kit';
 import './styles.css';
 import { App } from './App';
 import { ApiClientProvider } from './api/context';
+import { CartProvider } from './cart/CartContext';
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -26,7 +27,9 @@ ReactDOM.createRoot(root).render(
         }}
       >
         <ApiClientProvider>
-          <App />
+          <CartProvider>
+            <App />
+          </CartProvider>
         </ApiClientProvider>
       </DevAuthProvider>
     </QueryClientProvider>

@@ -114,6 +114,15 @@ class Order(BaseModel):
     version: int = Field(ge=1)
 
 
+class OrderPage(BaseModel):
+    model_config = ConfigDict(frozen=True, populate_by_name=True, extra="forbid")
+
+    items: list[Order]
+    page: int = Field(ge=1)
+    page_size: int = Field(alias="pageSize", ge=1, le=100)
+    total: int = Field(ge=0)
+
+
 class OrderStatusSnapshot(BaseModel):
     """Response of ``GET /api/v1/orders/{orderId}/status`` (core read API)."""
 

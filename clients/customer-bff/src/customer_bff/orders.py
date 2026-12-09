@@ -3,11 +3,11 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import AsyncIterator
-from typing import Annotated, Any, cast
+from typing import Annotated, Any, Literal, cast
 from uuid import UUID, uuid4
 
 import structlog
-from fastapi import APIRouter, Depends, Header, Path, Request
+from fastapi import APIRouter, Depends, Header, Path, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ValidationError
 
@@ -29,6 +29,7 @@ from customer_bff.schemas import (
     CreateOrderRequest,
     Order,
     OrderAccepted,
+    OrderPage,
     OrderStatusEvent,
     OrderStatusSnapshot,
 )
@@ -44,6 +45,8 @@ _PRODUCER_NAME = "customer-bff"
 _MAX_CONCURRENT_PRODUCT_READS = 10
 _MAX_QUANTITY_PER_ITEM = 1000
 _STREAM_HEARTBEAT_S = 15.0
+
+OrderStatusFilter = Literal["new", "partially_shipped", "shipped", "delivered"]
 
 
 def _core(request: Request) -> CoreClient:
@@ -290,6 +293,34 @@ async def create_order(
         order_id=order_id,
         status_url=f"/customer/orders/{order_id}",
     )
+
+
+@router.get("/orders", response_model=OrderPage)
+async def list_customer_orders(
+    request: Request,
+    identity: Annotated[Identity, Depends(require_capability(_ORDER_READ))],
+    page: Annotated[int, Query(ge=1)] = 1,
+    page_size: Annotated[int, Query(alias="pageSize", ge=1, le=100)] = 20,
+    status: Annotated[OrderStatusFilter | None, Query()] = None,
+) -> OrderPage:
+    """Paginated list of the caller's own orders."""
+    params: dict[str, Any] = {
+        "page": page,
+        "pageSize": page_size,
+        "customerId": str(identity.user_id),
+    }
+    if status is not None:
+        params["status"] = status
+    try:
+        data = await _core(request).get(
+            "/api/v1/orders",
+            identity=identity,
+            params=params,
+            request_id=_request_id(request),
+        )
+    except ProblemError as exc:
+        raise _upstream_problem(exc) from exc
+    return _validate(OrderPage, data)
 
 
 @router.get("/orders/{orderId}", response_model=Order)

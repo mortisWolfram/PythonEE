@@ -810,13 +810,336 @@ snapshot + `Last-Event-ID` (ADR-0012).
 
 ## 14. Развёртывание
 
-### 14.1. Локально
+### 14.1. Локальный запуск: полный ручной runbook
 
-```bash
-docker compose up -d          # Kafka, Postgres, SR, Kafka UI
-uv sync
-cd core && uv run alembic upgrade head
-cd core && uv run uvicorn main:app --reload
+Ниже — путь «с нуля» до работающего сквозного сценария. Команды даны для
+Windows/PowerShell; на Linux/macOS те же шаги, только вместо
+`.\.venv\Scripts\python.exe` используется `.venv/bin/python`.
+
+**Кратчайший путь** (подробности — в подразделах ниже):
+
+```powershell
+docker compose up -d --wait          # 14.1.2
+uv run python scripts/seed_demo.py   # 14.1.3
+cmd /c "npm ci"                      # 14.1.5 (один раз)
+cmd /c "npm run dev:customer"        # 14.1.5 → http://localhost:5173
+```
+
+#### 14.1.1. Требования
+
+- **Docker Desktop** с запущенным демоном (Compose v2);
+- **Python 3.12+** и, желательно, [`uv`](https://docs.astral.sh/uv/);
+- **Node.js 20 LTS** и npm 10+;
+- свободные порты: `8000–8003`, `5432`, `9092`, `9094`, `8090`, `5173`
+  (+ `8081`, если включаете профиль `schema-registry`).
+
+Проверка окружения:
+
+```powershell
+docker info --format "{{.ServerVersion}}"
+uv --version
+node --version
+npm --version
+```
+
+Если `docker info` возвращает ошибку — запустите Docker Desktop и дождитесь,
+пока демон поднимется.
+
+**`uv` не обязателен.** Если `uv --version` не найден, но в репозитории есть
+`.venv` (он создаётся `uv sync` и уже содержит зависимости), вместо
+`uv run python ...` используйте прямой вызов интерпретатора:
+
+```powershell
+.\.venv\Scripts\python.exe scripts\seed_demo.py
+.\.venv\Scripts\python.exe -m pytest packages/bff-kit/tests clients -q
+```
+
+Проверка, что `.venv` рабочий:
+
+```powershell
+.\.venv\Scripts\python.exe --version
+.\.venv\Scripts\python.exe -c "import fastapi, asyncpg, pytest; print('ok')"
+```
+
+Дальше в инструкции команды с `uv`; заменяйте их на `.\.venv\Scripts\python.exe`
+по правилу выше, если `uv` недоступен.
+
+#### 14.1.2. Шаг 1 — инфраструктура, core и BFF
+
+Из корня репозитория:
+
+```powershell
+docker compose up -d --wait
+```
+
+- при первом запуске (или после изменения Dockerfile) добавьте `--build`;
+- `--wait` блокируется до `healthy` / `exited 0` всех сервисов.
+
+Проверка состава:
+
+```powershell
+docker compose ps
+```
+
+Ожидаемо: `postgres`, `kafka`, `core`, `customer-bff`, `seller-bff`,
+`courier-bff`, `kafka-ui` — `healthy`/`running`; `kafka-init` и `core-migrate` —
+`exited (0)`. Одноразовые job'ы, завершившиеся с кодом 0, — это норма.
+
+| Сервис | Адрес |
+|---|---|
+| core | http://localhost:8000 |
+| customer-bff | http://localhost:8001 |
+| seller-bff | http://localhost:8002 |
+| courier-bff | http://localhost:8003 |
+| Kafka UI | http://localhost:8090 |
+| Kafka (external) | `localhost:9094` |
+| Postgres | `localhost:5432` |
+| customer SPA (dev) | http://localhost:5173 |
+
+Топики Kafka создаёт `kafka-init`; при необходимости вручную:
+
+```powershell
+docker compose run --rm kafka-init
+```
+
+Schema Registry вынесен в необязательный профиль и по умолчанию не стартует.
+Если он нужен (порт `8081`):
+
+```powershell
+docker compose --profile schema-registry up -d schema-registry
+```
+
+#### 14.1.3. Шаг 2 — зависимости и демо-данные
+
+Зависимости Python нужны для seed/demo-скриптов и локальных тестов:
+
+```powershell
+uv sync --all-packages
+```
+
+Если `uv` недоступен, а `.venv` уже есть — этот шаг пропускается.
+
+Seed (идемпотентен):
+
+```powershell
+uv run python scripts/seed_demo.py
+# если uv не установлен, но есть .venv:
+.\.venv\Scripts\python.exe scripts\seed_demo.py
+```
+
+Скрипт печатает demo-идентификаторы и строку
+`Inserted: N user(s), M product(s)`. При повторном запуске будет `0/0` —
+данные уже есть.
+
+> **Важно:** seed **не восстанавливает остатки** товаров. Для чистого
+> повторяемого прогона используйте сброс из §14.1.9.
+
+#### 14.1.4. Шаг 3 — проверка здоровья
+
+```powershell
+Invoke-RestMethod http://localhost:8000/health
+Invoke-RestMethod http://localhost:8001/health
+Invoke-RestMethod http://localhost:8002/health
+Invoke-RestMethod http://localhost:8003/health
+```
+
+Все четыре должны вернуть `200`. В Windows PowerShell `curl` — алиас
+`Invoke-WebRequest`; для curl-совместимого вывода используйте `curl.exe`.
+
+#### 14.1.5. Шаг 4 — frontend покупателя
+
+```powershell
+cmd /c "npm ci"
+cmd /c "npm run dev:customer"
+```
+
+- `npm ci` выполняется один раз (или после изменения `package-lock.json`);
+- Vite поднимает SPA на http://localhost:5173 и проксирует `/customer` →
+  `http://localhost:8001`;
+- PowerShell может блокировать `npm.ps1` — поэтому `cmd /c "npm run ..."`
+  (см. §14.1.10).
+
+Dev identity по умолчанию — покупатель
+`22222222-2222-4222-8222-222222222222` / `customer` / `tenant-1`.
+Смена роли — кнопка «Настройки» в шапке.
+
+> `seller-app` и `courier-app` появятся в фазах F2/F3. Сейчас их действия
+> выполняются через BFF API (шаг 6).
+
+#### 14.1.6. Шаг 5 — сквозной сценарий в UI
+
+1. Откройте http://localhost:5173 — каталог: `Doohickey`, `Gadget`, `Widget`
+   с остатками.
+2. Нажмите товар → задайте количество в пределах остатка → «В корзину».
+   В шапке появится счётчик корзины.
+3. «Корзина» → проверьте количество/сумму → «Оформить заказ».
+4. Заполните форму (пример валидных значений):
+   - страна `RU`, индекс `101000`, город `Москва`, улица `Тверская`, дом `1`,
+     квартира `5` (необязательно);
+   - имя получателя `Иван Петров`, телефон `+79991234567`;
+   - комментарий — по желанию.
+5. «Оформить заказ» → `POST /customer/orders` вернёт `202`, произойдёт
+   переход на `/orders/{orderId}`. Статус — «Новый», позиция — «Ожидает
+   отгрузки». Корзина очищается.
+6. Скопируйте `orderId` из адресной строки — он нужен на шаге 6.
+7. Раскройте блок «SSE» внизу карточки: `state: open`, `version`,
+   `lastEventId: —`. Поток подключается только после успешного snapshot
+   (сразу после checkout заказ может быть ещё не виден в read-модели —
+   тогда snapshot повторится автоматически). `lastEventId` заполнится
+   после первого события (шаг 6).
+
+#### 14.1.7. Шаг 6 — отгрузка и доставка через BFF
+
+**Отгрузка продавцом** (в отдельном терминале):
+
+```powershell
+$orderId = "<orderId из шага 5>"
+
+$seller = @{
+  "X-User-Id"       = "11111111-1111-4111-8111-111111111111"
+  "X-User-Role"     = "seller"
+  "X-Tenant-Id"     = "tenant-1"
+  "Idempotency-Key" = [guid]::NewGuid().ToString()
+}
+
+Invoke-WebRequest -Method POST `
+  -Uri "http://localhost:8002/seller/orders/$orderId/ship" `
+  -Headers $seller
+```
+
+Ожидается `202 Accepted`. Вкладка покупателя обновится **без перезагрузки**
+по SSE: статус → «Отгружен», позиция → «Отгружен», появится
+`Отгружен: <дата/время>`.
+
+**Доставка курьером:**
+
+```powershell
+$courier = @{
+  "X-User-Id"   = "33333333-3333-4333-8333-333333333333"
+  "X-User-Role" = "courier"
+  "X-Tenant-Id" = "tenant-1"
+}
+
+$deliveries = Invoke-RestMethod `
+  -Uri "http://localhost:8003/courier/deliveries?page=1&pageSize=50" `
+  -Headers $courier
+
+# доставка именно этого заказа (у курьера их может быть много)
+$delivery = $deliveries.items |
+  Where-Object { $_.orderId -eq $orderId } |
+  Select-Object -First 1
+if (-not $delivery) { throw "delivery for $orderId not found yet" }
+
+$courier["Idempotency-Key"] = [guid]::NewGuid().ToString()
+Invoke-WebRequest -Method POST `
+  -Uri "http://localhost:8003/courier/deliveries/$($delivery.deliveryId)/delivered" `
+  -Headers $courier
+```
+
+Ожидается `202`; карточка покупателя станет «Доставлен», появится
+`Доставлен: <дата/время>`. На `/orders` будут видны оба заказа со статусами.
+
+Если `deliveries.items` пуст — доставка создаётся асинхронно после
+`order-placed`; подождите 1–2 секунды и повторите `GET`.
+
+#### 14.1.8. Полный автоматический прогон
+
+Тот же сценарий без UI, с seed и polling:
+
+```powershell
+uv run python scripts/demo_flow.py --seed
+```
+
+Скрипт проходит: health BFF → каталог → checkout → ожидание `new` → ship →
+ожидание `shipped` → список доставок → delivered → ожидание `delivered`.
+Завершается с ненулевым кодом при первой ошибке или таймауте.
+
+Полезные параметры: `--customer-url`, `--seller-url`, `--courier-url`,
+`--product-id`, `--quantity`, `--timeout`.
+
+#### 14.1.9. Сброс и повторный прогон
+
+Мягкий сброс (данные и остатки сохраняются):
+
+```powershell
+uv run python scripts/seed_demo.py
+```
+
+Жёсткий сброс (удаляет тома Postgres и Kafka — заказы, остатки, топики):
+
+```powershell
+docker compose down -v
+docker compose up -d --wait
+uv run python scripts/seed_demo.py
+```
+
+`kafka-init` пересоздаст топики при следующем `up`.
+
+#### 14.1.10. Типовые проблемы
+
+| Симптом | Причина | Решение |
+|---|---|---|
+| `docker info` не отвечает | Docker Desktop не запущен | Запустить Docker Desktop, дождаться демона |
+| `docker compose up` падает на порту | Порт занят другим процессом | `netstat -ano \| findstr :8001`, освободить порт |
+| `npm run ...` → `npm.ps1 cannot be loaded` | ExecutionPolicy | `cmd /c "npm run dev:customer"` или `Set-ExecutionPolicy -Scope Process Bypass` |
+| `.\tasks.ps1 ...` → `cannot be loaded` / `UnauthorizedAccess` | ExecutionPolicy блокирует `.ps1` | `powershell -NoProfile -ExecutionPolicy Bypass -File .\tasks.ps1 check` |
+| `uv` → `не является внутренней или внешней командой` | `uv` не установлен / не в `PATH` | установить uv или использовать `.\.venv\Scripts\python.exe` (§14.1.1) |
+| `401`/`403` в UI | Роль/identity не совпадает с приложением | «Настройки» → customer + `tenant-1`; customer SPA ждёт роль `customer` |
+| UI показывает `HTTP 500` на всех страницах | Docker/backend остановлен, Vite-прокси не достучался до BFF | `docker compose ps`; `docker compose up -d --wait` |
+| Каталог пуст | Seed не выполнен / БД сброшена | `uv run python scripts/seed_demo.py` |
+| Нет топиков Kafka | `kafka-init` не отработал | `docker compose run --rm kafka-init` |
+| Статус не меняется по SSE | Прокси буферизует поток (F5/nginx) | Локально проверить порт 5173; для nginx — `proxy_buffering off` |
+| `core` unhealthy сразу после `up` | Миграции/консьюмеры ещё стартуют | Подождать 10–20 с, `docker compose logs -f core` |
+| Кракозябры в выводе скриптов | Кодовая страница консоли | `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8` |
+
+#### 14.1.11. Режим разработки без контейнеров core/BFF
+
+Если нужен `--reload` для Python-сервисов, поднимите только инфраструктуру:
+
+```powershell
+docker compose up -d kafka kafka-init postgres
+
+# core
+cd core
+$env:DATABASE_URL = "postgresql+asyncpg://python-ee:python-ee@localhost:5432/python-ee"
+$env:KAFKA_BOOTSTRAP_SERVERS = "localhost:9094"
+uv run alembic -c alembic.ini upgrade head
+uv run uvicorn main:app --reload --port 8000
+
+# BFF (в отдельном терминале)
+cd clients/customer-bff
+$env:BFF_CORE_API_URL = "http://localhost:8000"
+$env:BFF_KAFKA_BOOTSTRAP_SERVERS = "localhost:9094"
+uv run uvicorn customer_bff.main:app --reload --port 8001
+```
+
+Аналогично `seller-bff` (8002) и `courier-bff` (8003). При таком запуске
+`docker compose` не управляет core/BFF — останавливайте процессы вручную.
+
+#### 14.1.12. Гейты перед демонстрацией
+
+```powershell
+cmd /c "npm run lint"
+cmd /c "npm run typecheck"
+cmd /c "npm run test"
+cmd /c "npm run build"
+```
+
+Все четыре должны завершиться с кодом 0. Python-гейты запускаются через
+`tasks.ps1` (`ruff` + import-linter + `mypy` + `pytest`); в `pytest` входят
+integration/e2e, поэтому Docker должен быть запущен:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\tasks.ps1 check
+```
+
+`ExecutionPolicy` в Windows по умолчанию запрещает запуск `.ps1` — отсюда
+`-ExecutionPolicy Bypass` (см. §14.1.10). Быстрый прогон только BFF-тестов:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\tasks.ps1 test-bff
+# без uv и tasks.ps1:
+.\.venv\Scripts\python.exe -m pytest packages/bff-kit/tests clients -q
 ```
 
 Топики создаются скриптом `infra/kafka/create-topics.sh`; состав
