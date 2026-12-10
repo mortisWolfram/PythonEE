@@ -17,13 +17,13 @@ import { useIdentityKey } from '../hooks/useIdentityKey';
 import {
   canShip,
   isShipSettled,
+  nextPollIntervalMs,
   sellerTotalKopecks,
   type SellerOrder,
 } from '../lib/sellerOrder';
 
 type ShipAccepted = components['schemas']['ShipAccepted'];
 
-const POLL_INTERVAL_MS = 2000;
 const POLL_TIMEOUT_MS = 60_000;
 
 const NOT_FOUND: Problem = { type: 'about:blank', title: 'Заказ не найден', status: 404 };
@@ -51,13 +51,13 @@ export function OrderPage() {
     queryFn: () => api.get<SellerOrder>(`/seller/orders/${orderId ?? ''}`),
     enabled: Boolean(orderId),
     // Polling после 202: стоп при завершении, ошибке или истечении 60 секунд.
-    refetchInterval: (q) => {
-      if (!shipAccepted || pollTimedOut) return false;
-      if (q.state.error) return false;
-      const data = q.state.data;
-      if (data && isShipSettled(data)) return false;
-      return POLL_INTERVAL_MS;
-    },
+    refetchInterval: (q) =>
+      nextPollIntervalMs({
+        shipAccepted,
+        pollTimedOut,
+        hasError: Boolean(q.state.error),
+        order: q.state.data,
+      }),
   });
 
   const refetch = query.refetch;

@@ -30,6 +30,30 @@ export function isShipSettled(order: SellerOrder): boolean {
   return order.items.length > 0 && order.items.every((item) => item.shipped);
 }
 
+export interface PollDecisionInput {
+  shipAccepted: boolean;
+  pollTimedOut: boolean;
+  hasError: boolean;
+  order: SellerOrder | null | undefined;
+}
+
+/**
+ * Интервал polling после 202: false — остановиться, иначе миллисекунды.
+ *
+ * После `202` итоговый статус приходит асинхронно, поэтому polling идёт до
+ * отгрузки всех позиций продавца, но останавливается при ошибке и по таймауту.
+ */
+export function nextPollIntervalMs(
+  input: PollDecisionInput,
+  intervalMs: number = 2000,
+): number | false {
+  if (!input.shipAccepted) return false;
+  if (input.pollTimedOut) return false;
+  if (input.hasError) return false;
+  if (input.order && isShipSettled(input.order)) return false;
+  return intervalMs;
+}
+
 /** Валидирует значение `status` из URL; мусор превращается в `null`. */
 export function parseStatusFilter(raw: string | null): OrderStatus | null {
   if (!raw) return null;
