@@ -2,10 +2,19 @@
 
 > Документ для загрузки в агента-разработчика.
 >
-> **Версия:** 1.2 · **Дата:** 2026-12-09 · **Статус:** Active (as-built)
+> **Версия:** 1.4 · **Дата:** 2026-12-10 · **Статус:** Active (as-built)
 > **Ветка:** `Front` · **Репозиторий:** https://github.com/mortisWolfram/PythonEE
 >
 > **Changelog:**
+> - **1.4** — F3: `courier-app` (каркас, `DeliveriesPage` с фильтром статуса в URL,
+>   `DeliveryPage` с delivered). Условия `canMarkDelivered`/`isDeliverySettled`/polling
+>   вынесены в `lib/delivery.ts` и покрыты тестами; зафиксировано as-built поведение
+>   `POST /delivered` (идемпотентный `202` для `delivered`, реальный `409` для
+>   `pending_assignment`/`failed`). Чек-лист приёмки F3 — §14.7.
+> - **1.3** — F2: `seller-app` (каркас, `OrdersPage` с фильтром статуса в URL,
+>   `OrderPage` с ship). Условие остановки polling вынесено в `nextPollIntervalMs`
+>   и покрыто тестами; зафиксировано as-built поведение повторной отгрузки (BFF → `202`,
+>   доменная ошибка в DLQ, состояние не меняется). Чек-лист приёмки F2 — §14.6.
 > - **1.2** — F0 закрыт, F1 (customer) реализован и проверен сквозным сценарием:
 >   корзина, checkout, список заказов, карточка заказа + SSE (`new → shipped → delivered`).
 >   Добавлен `GET /customer/orders` в customer-bff; identity-зависимый кэш запросов;
@@ -488,6 +497,20 @@ Root `package.json` — private, workspaces `["frontends/*", "packages/frontend-
 - `ShipAccepted` не содержит нового статуса; после `202` — polling `GET /seller/orders/{id}` до `shipped`/`partially_shipped`, плюс `invalidateQueries({ queryKey: ['sellerOrder', id] })`.
 - `409` → banner (повторная отгрузка); `403` → banner + редирект.
 
+**As-built (2026-12-10):**
+
+- Условие остановки polling вынесено в `lib/sellerOrder.ts → nextPollIntervalMs`:
+  2 с, пока `shipAccepted && !pollTimedOut && !hasError && !isShipSettled(order)`.
+  Таймаут — 60 с, после него баннер «Обновите позже» и кнопка «Обновить», polling выключается.
+- **Повторная отгрузка.** BFF делает только preflight `GET` и публикует команду, поэтому
+  повторный `POST .../ship` отвечает `202`, а доменная ошибка «позиции уже отгружены»
+  уходит в `orders.commands.ship.v1.dlq.v1`; состояние заказа не меняется.
+  UI не показывает кнопку при `canShip = false`, так что в обычном сценарии повтора нет.
+  Обработка `409` в `OrderPage` оставлена как защита (баннер + `refetch`), но в текущем
+  контракте BFF этот код не возвращает.
+- `SellerOrder` не содержит `totalAmount` и PII: итог считается по своим позициям
+  (`sellerTotalKopecks`, целые копейки), валюта берётся из первой позиции.
+
 ### 8.8. Courier delivery page
 
 - Карточка: `address`, `recipient`, `orderSummary.items` (productId, name, quantity — **без цен**).
@@ -495,6 +518,25 @@ Root `package.json` — private, workspaces `["frontends/*", "packages/frontend-
 - `POST /courier/deliveries/{id}/delivered` с `Idempotency-Key` → `202`.
 - `DeliveryAccepted` не содержит нового статуса; после `202` — polling `GET /courier/deliveries/{id}` до `delivered`, плюс инвалидация списка.
 - `409` → banner; `403` → banner.
+
+**As-built (2026-12-10):**
+
+- Условия вынесены в `lib/delivery.ts`: `canMarkDelivered` (`assigned`/`picked_up`),
+  `isDeliverySettled` (`delivered`), `nextPollIntervalMs` (2 с, пока
+  `accepted && !pollTimedOut && !hasError && !isDeliverySettled(delivery)`; `false` —
+  до `202`, после таймаута 60 с и при ошибке). Таймаут-подсказка «Обновите позже».
+- **Семантика BFF.** `POST .../delivered` делает preflight `GET`:
+  `delivered` → идемпотентный `202` **без публикации** команды; `pending_assignment`/
+  `failed` → `409 Conflict`; `assigned`/`picked_up` → `202` и публикация
+  `delivery.commands.mark-delivered.v1`. Поэтому `409` в UI — реальный отказ
+  (баннер + `refetch`), а не мёртвая ветка, как у seller.
+- Доставка создаётся в core только при `order_status == shipped` и полном снапшоте,
+  и сразу автоназначается наименее загруженному активному курьеру. `pending_assignment`
+  в демо достижим только при отсутствии активных курьеров.
+- `Idempotency-Key` — один на `deliveryId` (`useMemo` + точечный
+  `eslint-disable-next-line`), пересоздаётся при смене `deliveryId`.
+- PII (адрес/телефон) не логируется: `console.*` в приложении отсутствует; SSE не
+  используется — у courier-BFF нет stream.
 
 ---
 
@@ -553,42 +595,62 @@ Root `package.json` — private, workspaces `["frontends/*", "packages/frontend-
 
 ## 10. Текущее состояние
 
-### 10.1. Фактическое состояние (as-built на 2026-12-09)
+### 10.1. Фактическое состояние (as-built на 2026-12-10)
 
 **Есть:**
 - Root `package.json` с workspaces `frontends/*` + `packages/frontend-kit`, ESLint, Prettier,
   `package-lock.json`.
 - `packages/frontend-kit`: `api/client.ts` (`authHeaders`, обязательный `Idempotency-Key`,
-  `ApiError`), `api/generated.ts`, `auth/DevAuthProvider.tsx`, `sse/useSSE.ts`
-  (`reconnectKey`, backoff, fatal 401/403/404), `ui/Button|Input|PageState|ProblemView|StatusBadge`,
-  `lib/money.ts`.
+  `ApiError`, `makeIdempotencyKey`), `api/generated.ts`, `auth/DevAuthProvider.tsx`,
+  `sse/useSSE.ts` (`reconnectKey`, backoff, fatal 401/403/404),
+  `ui/Button|Input|PageState|ProblemView|StatusBadge`, `lib/money.ts`.
 - `frontends/customer-app`: маршруты `/`, `/products/:productId`, `/cart`, `/checkout`, `/orders`,
   `/orders/:orderId`; `CartContext` на `localStorage` (атомарный state, лимиты 100/1000,
   валидация `invalid_item`); identity-зависимый кэш (`useIdentityKey` + инвалидация при смене
   identity); checkout с одноразовым `Idempotency-Key`; `OrderPage` с SSE, polling и
   snapshot-merge (`selectOrder`).
-- Тесты: **83** (customer-app 60: `cart`/`checkout`/`order`; kit 23: `money`/`client`).
-- `frontends/seller-app` и `frontends/courier-app` отсутствуют (F2/F3).
+- `frontends/seller-app` (F2): порт `5174`, proxy `/seller` → `8002`, dev identity
+  `seller / 1111… / tenant-1`; маршруты `/` (`OrdersPage`: список, фильтр статуса в URL,
+  пагинация, сумма по своим позициям) и `/orders/:orderId` (`OrderPage`: позиции продавца,
+  «Отгрузить» при `canShip`, polling после `202` через `nextPollIntervalMs`, 409-защита,
+  без PII и без `totalAmount`). Identity-кэш — как в customer.
+- `frontends/courier-app` (F3): порт `5175`, proxy `/courier` → `8003`, dev identity
+  `courier / 3333… / tenant-1`; маршруты `/` (`DeliveriesPage`: список, фильтр статуса в URL,
+  пагинация) и `/deliveries/:deliveryId` (`DeliveryPage`: адрес, получатель, состав без цен,
+  «Доставлено» при `canMarkDelivered`, polling после `202` через `nextPollIntervalMs`,
+  409-баннер + `refetch`). Identity-кэш — копия seller.
+- Тесты: **132** (customer-app 60: `cart`/`checkout`/`order`; seller-app 32:
+  `sellerOrder`/polling; courier-app 17: `delivery`/polling/адрес; kit 23:
+  `money`/`client`).
 
-**Проверено вживую (2026-12-08/09):**
-- каталог → товар → корзина → checkout `202` → страница заказа, корзина очищается;
-- сразу после checkout: snapshot `404 → 200` (retry), затем SSE `state: open` — поток
-  не открывается до успешного snapshot, ложный фатальный `404` исключён;
-- ship через seller-BFF → SSE «Отгружен» без перезагрузки, позиция и `shippedAt`,
-  `lastEventId: 2`;
-- deliver через courier-BFF → «Доставлен», `deliveredAt`, `lastEventId: 3`;
-- `GET /customer/orders` → список с пагинацией;
-- identity customer ↔ seller: seller получает `403`, возврат к customer — свежий список;
-- 404-заказ: `ProblemView`, polling не запускается.
+**Проверено вживую (2026-12-08/10):**
+- customer: каталог → товар → корзина → checkout `202` → страница заказа, корзина очищается;
+- customer: snapshot `404 → 200` (retry) → SSE `state: open`; ship → «Отгружен» (`lastEventId: 2`),
+  deliver → «Доставлен» (`lastEventId: 3`), список заказов с суммами;
+- customer ↔ seller: неверная роль даёт `403` в обоих SPA; возврат — свежий список;
+- seller: список 9 заказов (только свои позиции, суммы в копейках), фильтр `?status=new` →
+  1, `?status=shipped` → 4, мусор в URL → «Все»;
+- seller: ship из UI → `POST …/ship` `202` → баннер «Отгрузка принята» → polling `GET` ×2 →
+  «Отгружен», `shippedAt`, позиция «Отгружен», кнопка исчезает; после завершения polling
+  прекращается (за 7 с — ни одного нового GET);
+- seller: несуществующий заказ → `404` `ProblemView`; `courier` → `403`;
+- courier: список 13 доставок, `?status=assigned` → 7 (все карточки «Назначен курьер»,
+  кнопка фильтра `aria-pressed`), «Назад/Вперёд» корректно disabled при 13 < 20;
+- courier: карточка — `RU, 101000, Москва, Тверская, 7-12`, получатель, `Widget × 1`,
+  «Позиций: 1», цен нет; «Доставлено» → баннер «Доставка принята» → polling →
+  «Доставлен» + `deliveredAt`, кнопка исчезает; заказ у customer становится `delivered`;
+- courier: независимый e2e (checkout → ship → assigned → delivered): `202`, повтор с тем же
+  `Idempotency-Key` → снова `202`, в `Delivery` нет price-полей; `customer` → `403`,
+  случайный `deliveryId` → `404`; возврат роли → список восстанавливается без перезагрузки.
 
 **Ограничения:**
-- автоматизированный Playwright full-flow — F4; SPA seller/courier — F2/F3;
+- автоматизированный Playwright full-flow — F4;
   nginx/compose для SPA и frontend CI — F5.
 
 ### 10.2. Что дальше
 
-F0 и F1 закрыты. Ближайшая цель — **F2: seller-app** (каркас, `OrdersPage`, `OrderPage`,
-ship из UI → `202` → статус меняется). Фазы F0–F5 — §12.
+F0–F3 закрыты. Ближайшая цель — **F4: Playwright full-flow на compose**
+(customer checkout → seller ship → courier delivered → customer SSE). Фазы F0–F5 — §12.
 
 ---
 
@@ -607,9 +669,10 @@ ship из UI → `202` → статус меняется). Фазы F0–F5 — 
 | F-B7 | Повторяемость e2e: seed не восстанавливает остатки | Повторные прогоны истощают товар |
 | F-B8 | SSE через proxy/nginx без `proxy_buffering off` | Поток буферизуется, статус не приходит |
 
-**Статус на 2026-12-09:** F-B1, F-B2 и F-B5 закрыты в F0/F1. F-B4 частично:
-тесты есть (83), frontend-CI появится в F5. F-B3 — F2/F3. F-B6 — постоянный риск:
-после изменения контракта выполнять `npm run gen:types`. F-B7 и F-B8 — F4/F5.
+**Статус на 2026-12-10:** F-B1, F-B2 и F-B5 закрыты в F0/F1. F-B3 закрыт для seller (F2)
+и courier (F3). F-B4 частично: тесты есть (132), frontend-CI появится в F5.
+F-B6 — постоянный риск: после изменения контракта выполнять `npm run gen:types`.
+F-B7 и F-B8 — F4/F5.
 
 ### 11.2. Риски фронта
 
@@ -637,8 +700,8 @@ ship из UI → `202` → статус меняется). Фазы F0–F5 — 
 **Порядок:** F0 → F1 → F2 → F3 → F4 → F5. Docker/CI — после UI-фаз (решение
 зафиксировано 2026-12-07).
 
-**Состояние на 2026-12-09:** F0 ✅, F1 ✅ (83 теста, сквозной сценарий проверен),
-F2–F5 ⏳.
+**Состояние на 2026-12-10:** F0 ✅, F1 ✅, F2 ✅, F3 ✅ (132 теста, courier delivered
+проверен вживую), F4–F5 ⏳.
 
 ---
 
@@ -728,6 +791,35 @@ F2–F5 ⏳.
 - Docker/nginx/CI — на F5.
 - Playwright full-flow — на F4.
 
+### 14.6. Чек-лист приёмки F2 (seller-app)
+
+- [ ] Workspace `frontends/seller-app`: `5174`, proxy `/seller` → `8002`, dev identity `seller / 1111… / tenant-1`.
+- [ ] `npm run lint` / `typecheck` / `test` / `build` — зелёные; `npm run test` включает тесты seller-app.
+- [ ] `/` — список заказов: только позиции продавца, суммы в копейках, дата, `StatusBadge`.
+- [ ] Фильтр по статусу в URL (`?status=`), «Все» сбрасывает; мусор в URL → «Все»; пагинация по `total`.
+- [ ] `/orders/:orderId` — карточка без PII и без `totalAmount`; «Сумма по вашим позициям».
+- [ ] «Отгрузить» видна только при `canShip` (статус + неотгруженная позиция).
+- [ ] Ship из UI → `202` → баннер «Отгрузка принята» → polling 2 с → «Отгружен», `shippedAt`, позиция «Отгружен»; кнопка исчезает.
+- [ ] Повторная отгрузка через UI недоступна; `409`-ветка — защитная.
+- [ ] Смена роли на `customer` → `403 Forbidden`; возврат на seller → свежий список.
+- [ ] Несуществующий заказ → `404` `ProblemView`, polling не запускается.
+- [ ] SSE не используется: seller-BFF не предоставляет stream; обновление только polling.
+
+### 14.7. Чек-лист приёмки F3 (courier-app)
+
+- [ ] Workspace `frontends/courier-app`: `5175`, proxy `/courier` → `8003`, dev identity `courier / 3333… / tenant-1`.
+- [ ] `npm run lint` / `typecheck` / `test` / `build` — зелёные; `npm run test` включает тесты courier-app (17).
+- [ ] `/` — список доставок: короткие id, `StatusBadge`, `orderId`, «Позиций: N», адрес кратко, дата; только доставки этого курьера.
+- [ ] Фильтр по статусу в URL (`?status=`), «Все» сбрасывает `page=1`; мусор в URL → «Все»; пагинация по `total`, `pageSize=20`.
+- [ ] `/deliveries/:deliveryId` — карточка: адрес одной строкой, получатель (имя/телефон), состав `name × quantity`, «Позиций: N»; **цен нет**.
+- [ ] «Доставлено» видна только при `canMarkDelivered` (`assigned`/`picked_up`); при `pending_assignment`/`delivered`/`failed` кнопки нет; `disabled` во время мутации.
+- [ ] Delivered из UI → `202` → баннер «Доставка принята» → polling 2 с → «Доставлен», `deliveredAt`; кнопка исчезает; список инвалидируется; заказ у customer — `delivered`.
+- [ ] Повторный клик/повтор с тем же `Idempotency-Key` → `202` (идемпотентно), ошибки нет.
+- [ ] `409` → `role="alert"` «Доставку нельзя отметить: недопустимый статус» + `refetch` (реальная ветка для `pending_assignment`/`failed`).
+- [ ] Смена роли на `customer` → `403 ProblemView`; возврат на courier → список восстанавливается без перезагрузки.
+- [ ] Несуществующий `deliveryId` → `404` `ProblemView`; polling не запускается.
+- [ ] PII не логируется (`console.*` отсутствует); SSE не используется — у courier-BFF нет stream.
+
 ---
 
 ## 15. Ссылки
@@ -753,13 +845,17 @@ F2–F5 ⏳.
 
 | Данные | Ключ |
 |---|---|
-| Каталог | `['catalog', { page, pageSize, q, sellerId }]` |
-| Заказы покупателя | `['customerOrders', { page, pageSize, status }]` |
-| Заказ покупателя | `['customerOrder', orderId]` |
-| Заказы продавца | `['sellerOrders', { page, pageSize, status }]` |
-| Заказ продавца | `['sellerOrder', orderId]` |
-| Доставки курьера | `['courierDeliveries', { page, pageSize, status }]` |
-| Доставка курьера | `['courierDelivery', deliveryId]` |
+| Каталог | `['catalog', identityKey, { page, pageSize, q, sellerId }]` |
+| Товар | `['catalog', identityKey, productId]` |
+| Заказы покупателя | `['customerOrders', identityKey, { page, pageSize, status }]` |
+| Заказ покупателя | `['customerOrder', identityKey, orderId]` |
+| Заказы продавца | `['sellerOrders', identityKey, { page, pageSize, status }]` |
+| Заказ продавца | `['sellerOrder', identityKey, orderId]` |
+| Доставки курьера | `['courierDeliveries', identityKey, { page, status }]` |
+| Доставка курьера | `['courierDelivery', identityKey, deliveryId]` |
+
+`identityKey = userId:role:tenantId` (`hooks/useIdentityKey.ts`). Смена identity инвалидирует
+все запросы (`invalidateQueries()` в `ApiClientProvider`); `queryClient.clear()` не используется.
 
 ### 16.2. Инвалидация после POST
 
