@@ -25,9 +25,17 @@ export function sellerTotalKopecks(order: SellerOrder): number {
   );
 }
 
-/** Все позиции заказа отгружены (пустой заказ не считается завершённым). */
+/**
+ * Статус заказа уже отражает отгрузку (не `new`), и все позиции продавца
+ * помечены shipped. Комбинация `status=new` + все items shipped — это лаг
+ * read-модели; polling обязан продолжаться, иначе бейдж останется «Новый».
+ */
 export function isShipSettled(order: SellerOrder): boolean {
-  return order.items.length > 0 && order.items.every((item) => item.shipped);
+  return (
+    order.status !== 'new' &&
+    order.items.length > 0 &&
+    order.items.every((item) => item.shipped)
+  );
 }
 
 export interface PollDecisionInput {

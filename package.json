@@ -1,7 +1,10 @@
 {
   "name": "python-ee-frontends",
   "private": true,
-  "workspaces": ["frontends/*", "packages/frontend-kit"],
+  "workspaces": [
+    "frontends/*",
+    "packages/frontend-kit"
+  ],
   "scripts": {
     "dev:customer": "npm run dev -w customer-app",
     "dev:seller": "npm run dev -w seller-app",
@@ -10,10 +13,14 @@
     "lint": "npm run lint --workspaces --if-present",
     "typecheck": "npm run typecheck --workspaces --if-present",
     "test": "npm run test --workspaces --if-present",
+    "test:e2e": "playwright test",
+    "test:e2e:headed": "playwright test --headed",
+    "e2e:install": "playwright install",
     "gen:types": "openapi-typescript doc/contracts/bff-openapi.yaml -o packages/frontend-kit/src/api/generated.ts"
   },
   "devDependencies": {
     "@eslint/js": "^9.13.0",
+    "@playwright/test": "^1.66.0",
     "eslint": "^9.13.0",
     "eslint-plugin-react-hooks": "^5.0.0",
     "eslint-plugin-react-refresh": "^0.4.14",

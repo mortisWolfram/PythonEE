@@ -11,12 +11,17 @@ HTTP-слой над ядром.
 core/                 ядро: identity, catalog, orders, delivery, notifications
 packages/bff-kit/     общий рантайм BFF (манифест, auth-stub, Kafka, read API)
 packages/python-ee-common/  общие примитивы
+packages/frontend-kit/      общий React-рантайм SPA (API-клиент, auth, SSE, UI)
 clients/customer-bff/ покупатель
 clients/seller-bff/   продавец
 clients/courier-bff/  курьер
+frontends/customer-app/     SPA покупателя
+frontends/seller-app/       SPA продавца
+frontends/courier-app/      SPA курьера
+tests/e2e/            Playwright: сквозной сценарий на compose
 doc/                  архитектура, ADR, контракты
 infra/kafka/          создание топиков
-docker/               общий Dockerfile для Python-сервисов
+docker/               Dockerfile Python-сервисов и nginx для SPA
 ```
 
 ## Быстрый старт
@@ -24,7 +29,7 @@ docker/               общий Dockerfile для Python-сервисов
 Требования: Docker, Python 3.12, [`uv`](https://docs.astral.sh/uv/).
 
 ```powershell
-# 1. Поднять инфраструктуру, core и BFF (образы соберутся сами)
+# 1. Поднять инфраструктуру, core, BFF и SPA (образы соберутся сами)
 docker compose up -d --build
 
 # 2. Установить зависимости локально
@@ -44,6 +49,9 @@ curl http://localhost:8003/health   # courier-bff
 
 | Сервис | Адрес |
 |---|---|
+| customer-app (SPA) | http://localhost:3000 |
+| seller-app (SPA) | http://localhost:3001 |
+| courier-app (SPA) | http://localhost:3002 |
 | core | http://localhost:8000 |
 | customer-bff | http://localhost:8001 |
 | seller-bff | http://localhost:8002 |
@@ -52,12 +60,51 @@ curl http://localhost:8003/health   # courier-bff
 | Kafka (external) | `localhost:9094` |
 | Postgres | `localhost:5432` |
 
+SPA собираются в отдельные nginx-образы и проксируют `/customer`, `/seller`, `/courier`
+в соответствующий BFF (`proxy_buffering off` — иначе SSE не доходит).
+
 Топики создаются автоматически сервисом `kafka-init` при `docker compose up`.
 Пересоздать/проверить вручную:
 
 ```powershell
 docker compose run --rm kafka-init
 ```
+
+## Фронтенд
+
+Три SPA на Vite + React 18 + TypeScript, общий рантайм — `@python-ee/frontend-kit`.
+Требования: Node.js 22+ и npm. В compose SPA доступны на 3000/3001/3002
+(nginx + статика); для разработки удобнее Vite.
+
+```powershell
+npm ci
+
+npm run dev:customer   # http://localhost:5173, proxy /customer → 8001
+npm run dev:seller     # http://localhost:5174, proxy /seller   → 8002
+npm run dev:courier    # http://localhost:5175, proxy /courier  → 8003
+```
+
+Гейты и тесты (из корня, нужен запущенный backend):
+
+```powershell
+npm run lint
+npm run typecheck
+npm run test            # Vitest: 143 теста
+npm run build
+npm run test:e2e        # Playwright: checkout → ship → delivered → SSE
+```
+
+`npm run test:e2e` сам поднимает три Vite-сервера и проверяет `/health` бэкенда,
+затем идемпотентно сидирует демо-данные. На Windows используется установленный Chrome,
+на Linux/CI — `npx playwright install --with-deps chromium`. Проверка production-сборки
+за nginx (SSE через `proxy_buffering off`):
+
+```powershell
+$env:E2E_TARGET = 'compose'
+npm run test:e2e
+```
+
+Демо-идентичности — в таблице ниже; в dev их можно вставить в `DevAuthBar`.
 
 ## Локальный запуск без контейнеров core/BFF
 
@@ -115,6 +162,8 @@ uv run pytest -m "not integration and not e2e"   # без Docker
 uv run pytest core/tests -m integration -v       # testcontainers
 uv run pytest core/tests -m e2e -v               # полный сценарий
 uv run python scripts/check_contracts.py         # контракты + топики
+npm run test                                     # Vitest (143)
+npm run test:e2e                                 # Playwright (compose + Vite)
 ```
 
 ## Сквозной сценарий (Phase 7)
@@ -203,6 +252,7 @@ curl -N -H "X-User-Id: 22222222-2222-4222-8222-222222222222" `
 
 - [MVP scope](doc/mvp-scope.md)
 - [Архитектура](doc/architecture.md)
+- [Паспорт фронтенда](doc/frontend.md)
 - [ADR](doc/adr/README.md)
 - [Контракты](doc/contracts/README.md)
 - [Топики](doc/contracts/topics.md)

@@ -2,15 +2,33 @@
 
 > Документ для загрузки в агента-разработчика.
 >
-> **Версия:** 1.4 · **Дата:** 2026-12-10 · **Статус:** Active (as-built)
+> **Версия:** 1.6 · **Дата:** 2026-12-14 · **Статус:** Active (as-built)
 > **Ветка:** `Front` · **Репозиторий:** https://github.com/mortisWolfram/PythonEE
 >
 > **Changelog:**
+> - **1.6** — F5: production-сборка SPA в compose (`docker/frontend.Dockerfile`, multi-stage
+>   node → nginx; `docker/nginx/spa.conf.template` — SPA fallback, кэш статики и
+>   `proxy_buffering off`/`proxy_read_timeout 3600s` для SSE). Сервисы `customer-spa`/
+>   `seller-spa`/`courier-spa` на 3000/3001/3002 с healthcheck `/healthz`. Playwright
+>   умеет работать против compose (`E2E_TARGET=compose`, без `webServer`). Новый CI-job
+>   `frontend`: lint/typecheck/test/build + `docker compose up -d --wait` + Playwright
+>   на Chromium. README обновлён. Чек-лист приёмки F5 — §14.9.
+> - **1.5** — F4: Playwright full-flow на compose (`playwright.config.ts`, `tests/e2e/`):
+>   checkout → `orderId` → seller ship (polling) → courier delivered → customer SSE без
+>   перезагрузки. `globalSetup` проверяет `/health` 8000–8003 и идемпотентно сидирует
+>   данные в контейнере core; три Vite-сервера поднимает `webServer`; на Windows
+>   используется установленный Chrome (`channel: 'chrome'`). Попутно исправлен дефект
+>   seller polling: `isShipSettled` теперь учитывает `order.status !== 'new'` — иначе
+>   при лаге read-модели (items shipped, статус ещё `new`) polling останавливался и
+>   бейдж оставался «Новый» (+2 регрессионных теста). Тестов **143** (seller-app 34),
+>   e2e — 2. Чек-лист приёмки F4 — §14.8.
 > - **1.4** — F3: `courier-app` (каркас, `DeliveriesPage` с фильтром статуса в URL,
 >   `DeliveryPage` с delivered). Условия `canMarkDelivered`/`isDeliverySettled`/polling
 >   вынесены в `lib/delivery.ts` и покрыты тестами; зафиксировано as-built поведение
 >   `POST /delivered` (идемпотентный `202` для `delivered`, реальный `409` для
 >   `pending_assignment`/`failed`). Чек-лист приёмки F3 — §14.7.
+>   F2 принят 11.12.2026 (доказательства — §14.6); после hardening F3 тестов **141**
+>   (courier-app 26), `parsePage` вынесен в `lib/delivery.ts`.
 > - **1.3** — F2: `seller-app` (каркас, `OrdersPage` с фильтром статуса в URL,
 >   `OrderPage` с ship). Условие остановки polling вынесено в `nextPollIntervalMs`
 >   и покрыто тестами; зафиксировано as-built поведение повторной отгрузки (BFF → `202`,
@@ -293,7 +311,7 @@ positive integer (иначе игнорирует) и отдаёт snapshot **т
 - `frontends/courier-app/`
 - `packages/frontend-kit/`
 
-Root `package.json` — private, workspaces `["frontends/*", "packages/frontend-kit"]`, скрипты: `dev:customer`, `dev:seller`, `dev:courier`, `build`, `lint`, `typecheck`, `test`, `gen:types`.
+Root `package.json` — private, workspaces `["frontends/*", "packages/frontend-kit"]`, скрипты: `dev:customer`, `dev:seller`, `dev:courier`, `build`, `lint`, `typecheck`, `test`, `test:e2e`, `test:e2e:headed`, `e2e:install`, `gen:types`.
 
 ### 6.2. Пакет `@python-ee/frontend-kit`
 
@@ -305,7 +323,9 @@ Root `package.json` — private, workspaces `["frontends/*", "packages/frontend-
 - `Button`, `Input`, `PageState`, `ProblemView`;
 - типы `components`, `paths`, `operations` (реэкспорт из `generated.ts`).
 
-### 6.3. Vite proxy (dev)
+### 6.3. Proxy (dev и compose)
+
+Dev — Vite proxy:
 
 | App | Порт | Proxy | BFF |
 |---|---|---|---|
@@ -313,7 +333,16 @@ Root `package.json` — private, workspaces `["frontends/*", "packages/frontend-
 | seller-app | 5174 | `/seller` | `localhost:8002` |
 | courier-app | 5175 | `/courier` | `localhost:8003` |
 
-`baseUrl: ''` в `createApiClient` — относительные пути. CORS в `bff-kit` **не трогаем** (dev через proxy).
+Compose — nginx каждого SPA (тот же путь, другой upstream внутри сети):
+
+| Сервис | Порт | Proxy | Upstream |
+|---|---|---|---|
+| customer-spa | 3000 | `/customer` | `customer-bff:8001` |
+| seller-spa | 3001 | `/seller` | `seller-bff:8002` |
+| courier-spa | 3002 | `/courier` | `courier-bff:8003` |
+
+`baseUrl: ''` в `createApiClient` — относительные пути. CORS в `bff-kit` **не трогаем**
+(dev/compose — same-origin через proxy).
 
 ### 6.4. Порядок провайдеров (app)
 
@@ -569,7 +598,12 @@ Root `package.json` — private, workspaces `["frontends/*", "packages/frontend-
 ### 9.5. Dev / прод
 
 - Dev — Vite proxy на 8001/8002/8003, `baseUrl: ''`, CORS не трогаем.
-- Прод — nginx с `proxy_buffering off` (обязательно для SSE), `proxy_read_timeout 3600s`, `proxy_http_version 1.1`.
+- Compose — `docker/frontend.Dockerfile` (node:22-alpine → nginx:1.27-alpine): статика +
+  SPA fallback; `/customer`, `/seller`, `/courier` проксируются на BFF по имени сервиса.
+- nginx: `proxy_buffering off`, `proxy_cache off`, `proxy_read_timeout 3600s`,
+  `proxy_send_timeout 3600s`, `proxy_http_version 1.1`, `Connection ""`,
+  `X-Accel-Buffering: no` — обязательно для SSE.
+- SPA-порты в compose: 3000/3001/3002; healthcheck `/healthz` (не проксируется).
 
 ### 9.6. Логи
 
@@ -595,7 +629,7 @@ Root `package.json` — private, workspaces `["frontends/*", "packages/frontend-
 
 ## 10. Текущее состояние
 
-### 10.1. Фактическое состояние (as-built на 2026-12-10)
+### 10.1. Фактическое состояние (as-built на 2026-12-14)
 
 **Есть:**
 - Root `package.json` с workspaces `frontends/*` + `packages/frontend-kit`, ESLint, Prettier,
@@ -619,11 +653,21 @@ Root `package.json` — private, workspaces `["frontends/*", "packages/frontend-
   пагинация) и `/deliveries/:deliveryId` (`DeliveryPage`: адрес, получатель, состав без цен,
   «Доставлено» при `canMarkDelivered`, polling после `202` через `nextPollIntervalMs`,
   409-баннер + `refetch`). Identity-кэш — копия seller.
-- Тесты: **132** (customer-app 60: `cart`/`checkout`/`order`; seller-app 32:
-  `sellerOrder`/polling; courier-app 17: `delivery`/polling/адрес; kit 23:
+- Compose (F5): `docker/frontend.Dockerfile` (multi-stage `node:22-alpine` →
+  `nginx:1.27-alpine`), `docker/nginx/spa.conf.template` (SPA fallback, долгий кэш
+  статики, SSE без буферизации). Сервисы `customer-spa`/`seller-spa`/`courier-spa`
+  на 3000/3001/3002, healthcheck `/healthz`, `depends_on` соответствующих BFF.
+- CI (F5): job `frontend` — npm-гейты, `docker compose up -d --wait`, Chromium и
+  Playwright в режиме `E2E_TARGET=compose`; артефакты и логи при падении.
+- Тесты: **143** (customer-app 60: `cart`/`checkout`/`order`; seller-app 34:
+  `sellerOrder`/polling/регрессия read-model lag; courier-app 26: `delivery`/`parsePage`/polling/адрес; kit 23:
   `money`/`client`).
+- E2E (F4): `playwright.config.ts` + `tests/e2e/` — 2 сценария (`full-flow` и валидация
+  checkout без POST). `npm run test:e2e`; `globalSetup` проверяет `/health` 8000–8003 и
+  идемпотентно сидирует данные, `webServer` поднимает три Vite (5173/5174/5175).
+  `E2E_TARGET=compose` — те же тесты против nginx на 3000–3002 без `webServer`.
 
-**Проверено вживую (2026-12-08/10):**
+**Проверено вживую (2026-12-08/14):**
 - customer: каталог → товар → корзина → checkout `202` → страница заказа, корзина очищается;
 - customer: snapshot `404 → 200` (retry) → SSE `state: open`; ship → «Отгружен» (`lastEventId: 2`),
   deliver → «Доставлен» (`lastEventId: 3`), список заказов с суммами;
@@ -642,15 +686,28 @@ Root `package.json` — private, workspaces `["frontends/*", "packages/frontend-
 - courier: независимый e2e (checkout → ship → assigned → delivered): `202`, повтор с тем же
   `Idempotency-Key` → снова `202`, в `Delivery` нет price-полей; `customer` → `403`,
   случайный `deliveryId` → `404`; возврат роли → список восстанавливается без перезагрузки.
+- F4 (2026-12-14): `npm run test:e2e` — 4 прогона подряд зелёные (22.0 / 23.5 / 21.5 / 17.9 с),
+  каждый создаёт новый заказ и находит его строго по `orderId`; seller-статус приходит
+  polling'ом без reload (маркер в `window`), customer получает `delivered` по SSE
+  (version растёт, `lastEventId` заполнен, страница не перезагружалась).
+- F5 (2026-12-14): compose SPA на 3000/3001/3002 — три nginx-контейнера healthy;
+  `/orders/deadbeef` отдаёт `index.html` (fallback), `index.html` — `no-cache`,
+  хэшированная статика — `immutable`; `GET /customer/catalog` без identity → `401`
+  (прокси живой); SSE через nginx отдаёт snapshot-кадр сразу и держит соединение;
+  `E2E_TARGET=compose npm run test:e2e` → 2 passed (12.8 с), dev-режим → 2 passed (18.0 с).
 
 **Ограничения:**
-- автоматизированный Playwright full-flow — F4;
-  nginx/compose для SPA и frontend CI — F5.
+- CI-job собирает и compose-образы SPA, поэтому первый прогон на GitHub дольше
+  локального (npm ci + три nginx-образа); кэш npm включён.
+- nginx-конфиг один для трёх SPA (шаблон + envsubst), различия — только
+  `${BFF_PREFIX}`/`${BFF_UPSTREAM}`.
 
 ### 10.2. Что дальше
 
-F0–F3 закрыты. Ближайшая цель — **F4: Playwright full-flow на compose**
-(customer checkout → seller ship → courier delivered → customer SSE). Фазы F0–F5 — §12.
+F0–F5 закрыты. Дальше — не фазы, а hardening по мере необходимости: seller
+`readPage` (`?page=1e21`), 5 warning `react-refresh/only-export-components`,
+OIDC вместо auth-stub, Redis pub/sub для SSE при нескольких репликах BFF.
+Фазы F0–F5 — §12.
 
 ---
 
@@ -669,10 +726,14 @@ F0–F3 закрыты. Ближайшая цель — **F4: Playwright full-fl
 | F-B7 | Повторяемость e2e: seed не восстанавливает остатки | Повторные прогоны истощают товар |
 | F-B8 | SSE через proxy/nginx без `proxy_buffering off` | Поток буферизуется, статус не приходит |
 
-**Статус на 2026-12-10:** F-B1, F-B2 и F-B5 закрыты в F0/F1. F-B3 закрыт для seller (F2)
-и courier (F3). F-B4 частично: тесты есть (132), frontend-CI появится в F5.
+**Статус на 2026-12-14:** F-B1, F-B2 и F-B5 закрыты в F0/F1. F-B3 закрыт для seller (F2)
+и courier (F3). F-B4 закрыт в F5: frontend-CI (lint/typecheck/test/build + Playwright
+против compose) — `.github/workflows/ci.yml`, job `frontend`.
 F-B6 — постоянный риск: после изменения контракта выполнять `npm run gen:types`.
-F-B7 и F-B8 — F4/F5.
+F-B7 закрыт в F4: остатки при checkout не расходуются, seed идемпотентен, e2e ищет
+заказ по новому `orderId` — повторные прогоны не зависят от прошлых данных.
+F-B8 закрыт в F5: nginx каждого SPA отдаёт SSE с `proxy_buffering off`;
+это проверено e2e в режиме `E2E_TARGET=compose` (§14.9).
 
 ### 11.2. Риски фронта
 
@@ -700,8 +761,9 @@ F-B7 и F-B8 — F4/F5.
 **Порядок:** F0 → F1 → F2 → F3 → F4 → F5. Docker/CI — после UI-фаз (решение
 зафиксировано 2026-12-07).
 
-**Состояние на 2026-12-10:** F0 ✅, F1 ✅, F2 ✅, F3 ✅ (132 теста, courier delivered
-проверен вживую), F4–F5 ⏳.
+**Состояние на 2026-12-14:** F0 ✅, F1 ✅, F2 ✅ (принято 11.12, §14.6), F3 ✅ (принято
+11.12, §14.7), F4 ✅ (принято 14.12, §14.8: 143 unit + 2 e2e), F5 ✅ (принято 14.12,
+§14.9: compose 3000–3002 + CI).
 
 ---
 
@@ -730,8 +792,18 @@ F-B7 и F-B8 — F4/F5.
   fatal 401/403/404, backoff.
 - **Vitest (app):** `useCart` — merge, лимиты, kopecks; smoke страниц
   loading/error/empty/data.
-- **Playwright:** `tests/e2e/checkout.spec.ts` (customer) и
-  `tests/e2e/full-flow.spec.ts` (customer → seller → courier → customer SSE).
+- **Playwright:** `tests/e2e/full-flow.spec.ts` — customer checkout → seller ship →
+  courier delivered → customer SSE без reload; `tests/e2e/checkout.spec.ts` —
+  клиентская валидация без POST. Запуск `npm run test:e2e` на compose; Playwright
+  сам поднимает SPA, `globalSetup` проверяет здоровье и сидирует данные.
+  Селекторы — по ролям/`data-status`/`orderId`; негативный контроль seller-гонки
+  зафиксирован unit-тестами `isShipSettled`/`nextPollIntervalMs`.
+- **Compose-режим:** `E2E_TARGET=compose` — тот же сценарий против production-сборки
+  за nginx (3000/3001/3002), без `webServer`; проверяет статику, SPA fallback и SSE
+  через `proxy_buffering off`.
+- **CI:** job `frontend` — `npm ci`, lint, typecheck, test, build, `docker compose up -d
+  --wait`, Chromium и `test:e2e` в compose-режиме; при падении — report/артефакты и
+  логи compose.
 
 ### 13.5. Доступность
 
@@ -805,10 +877,28 @@ F-B7 и F-B8 — F4/F5.
 - [ ] Несуществующий заказ → `404` `ProblemView`, polling не запускается.
 - [ ] SSE не используется: seller-BFF не предоставляет stream; обновление только polling.
 
+**Принято: 2026-12-11.** Доказательства:
+
+- гейты: `lint` 0 errors, `typecheck` 0, `test` 141 (в скоупе F2 — customer 60 + seller 32 + kit 23 = 115), `build` 0;
+- живой прогон: список 13 заказов; `?status=new` → 1 заказ, кнопка фильтра `aria-pressed`;
+  карточка без PII и без `totalAmount`, «Сумма по вашим позициям: 100.00 RUB»;
+- ship из UI → `202` → баннер «Отгрузка принята» → polling 2 с → «Отгружен»,
+  `shippedAt` 11.12.2026 08:50:08, позиция «Отгружен», кнопка исчезла; polling
+  остановился (5 запросов до и после 6 с), SSE-запросов — 0;
+- `404` → `ProblemView` («Not Found», `traceId`, «Повторить»);
+- роль `customer` → `403 Forbidden` («role 'customer' is not allowed for seller BFF»),
+  возврат на seller → свежий список; `?status=new` → «Нет заказов с этим статусом»;
+- повторная отгрузка через UI недоступна (`canShip = false`); `409`-ветка защитная.
+
+**Не блокирует приёмку:** seller `readPage` повторяет edge-case, найденный в F3:
+`?page=1e21` → `422` (generic «HTTP 422»), а `page` за пределами `total` показывает
+«Заказов пока нет». Исправить в F5 по образцу `parsePage`/`listEmptyMessage` из
+`courier-app`.
+
 ### 14.7. Чек-лист приёмки F3 (courier-app)
 
 - [ ] Workspace `frontends/courier-app`: `5175`, proxy `/courier` → `8003`, dev identity `courier / 3333… / tenant-1`.
-- [ ] `npm run lint` / `typecheck` / `test` / `build` — зелёные; `npm run test` включает тесты courier-app (17).
+- [ ] `npm run lint` / `typecheck` / `test` / `build` — зелёные; `npm run test` включает тесты courier-app (26).
 - [ ] `/` — список доставок: короткие id, `StatusBadge`, `orderId`, «Позиций: N», адрес кратко, дата; только доставки этого курьера.
 - [ ] Фильтр по статусу в URL (`?status=`), «Все» сбрасывает `page=1`; мусор в URL → «Все»; пагинация по `total`, `pageSize=20`.
 - [ ] `/deliveries/:deliveryId` — карточка: адрес одной строкой, получатель (имя/телефон), состав `name × quantity`, «Позиций: N»; **цен нет**.
@@ -819,6 +909,86 @@ F-B7 и F-B8 — F4/F5.
 - [ ] Смена роли на `customer` → `403 ProblemView`; возврат на courier → список восстанавливается без перезагрузки.
 - [ ] Несуществующий `deliveryId` → `404` `ProblemView`; polling не запускается.
 - [ ] PII не логируется (`console.*` отсутствует); SSE не используется — у courier-BFF нет stream.
+
+### 14.8. Чек-лист приёмки F4 (Playwright full-flow)
+
+- [x] Инфраструктура: `playwright.config.ts` (testDir `tests/e2e`, workers 1, trace/screenshot/video
+  on-failure), `globalSetup` проверяет `/health` 8000–8003 и идемпотентно сидирует данные
+  через `docker compose exec -T core uv run --no-sync python /app/scripts/seed_demo.py`
+  (пропуск — `E2E_SKIP_SEED=1`); `webServer` поднимает SPA 5173/5174/5175.
+- [x] Браузер: Windows — установленный Chrome (`channel: 'chrome'`, Chromium не скачивается);
+  Linux/CI — `npx playwright install chromium` + `E2E_CHANNEL=chromium`; video требует
+  `npx playwright install ffmpeg`.
+- [x] `full-flow.spec.ts`: customer checkout → уникальный `orderId` → seller находит заказ
+  после Kafka-lag → ship → polling без reload доводит бейдж до `shipped` → courier находит
+  доставку по `orderId` → delivered → customer получает `delivered` без перезагрузки.
+- [x] Проверка SSE: `state: open`, версия заказа растёт после доставки, `lastEventId`
+  заполнен; маркер в `window` подтверждает отсутствие reload у customer и seller.
+- [x] `checkout.spec.ts`: пустая форма показывает ошибки и **не** делает POST `/customer/orders`.
+- [x] Повторяемость: 4 прогона подряд на существующей БД; каждый создаёт новый заказ,
+  поиск только по `orderId`; seed идемпотентен (`Inserted: 0`), остатки не расходуются.
+- [x] Гейты: `lint` 0 errors (5 прежних `react-refresh` warning), `typecheck` 0,
+  `test` **143**, `build` 0, `test:e2e` **2 passed**.
+- [x] Найденный дефект seller исправлен: `isShipSettled` учитывает `status !== 'new'`;
+  добавлены 2 регрессионных unit-теста (status `new` + все items shipped → polling
+  продолжается). E2E больше не перезагружает seller — статус приходит polling'ом.
+- [x] Артефакты `playwright-report/`, `test-results/` в `.gitignore`; runbook — §14.1.13
+  `doc/architecture.md`.
+
+**Принято: 2026-12-14.** Доказательства:
+
+- гейты (из корня): `npm run test` → 143 passed / 0 failed (customer 60, seller 34,
+  courier 26, kit 23); `npm run lint` → 0 errors; `npm run typecheck` → 0;
+  `npm run build` → 0; `npm run test:e2e` → 2 passed;
+- e2e, 4 прогона подряд: 22.0 с, 23.5 с, 21.5 с, 17.9 с (холодный старт и повторные,
+  Playwright сам поднимает/гасит Vite); `globalSetup` каждый раз: `Inserted: 0`;
+- full-flow: seller проходит `[data-status="shipped"]` за ~2 c polling-цикла, маркер
+  подтверждает отсутствие reload; courier — `[data-status="delivered"]`; customer —
+  `[data-status="delivered"]`, `version` вырос, `lastEventId ≠ —`, маркер жив;
+- негативный контроль: временный откат `isShipSettled` в одном прогоне **не** воспроизвёл
+  гонку read-модели (статус успел обновиться) — e2e остался зелёным. Поэтому регрессия
+  зафиксирована детерминированно unit-тестами (`isShipSettled` + `nextPollIntervalMs`),
+  а e2e проверяет сквозной happy-path. Файл восстановлен байт-в-байт (hash совпал);
+- ограничение: детерминированно воспроизвести лаг «items shipped, status=new» на стенде
+  нельзя — это гонка consumer'ов; unit-тесты закрывают именно эту комбинацию.
+
+### 14.9. Чек-лист приёмки F5 (compose + nginx + CI)
+
+- [x] `docker/frontend.Dockerfile` — multi-stage `node:22-alpine` → `nginx:1.27-alpine`,
+  build-arg `APP`; слой `npm ci` кэшируется по lockfile, `dist` копируется в nginx.
+- [x] `docker/nginx/spa.conf.template` — SPA fallback, долгий кэш статики, `index.html`
+  без кэша, `/healthz`, проксирование `${BFF_PREFIX}` → `${BFF_UPSTREAM}`; SSE:
+  `proxy_buffering off`, `proxy_cache off`, таймауты 3600s, `Connection ""`,
+  `X-Accel-Buffering: no`.
+- [x] Compose: `customer-spa` 3000, `seller-spa` 3001, `courier-spa` 3002;
+  `depends_on` соответствующего BFF (`service_healthy`), healthcheck `/healthz`.
+- [x] Playwright: `E2E_TARGET=compose` → URL 3000–3002, `webServer` отключён,
+  `globalSetup` проверяет и `/healthz` SPA; dev-режим (5173–5175) без изменений.
+- [x] CI-job `frontend`: `npm ci` + lint/typecheck/test/build + Chromium +
+  `docker compose up -d --wait` + e2e; при падении — логи compose и артефакты.
+- [x] README: порты, dev/e2e-команды, compose-режим, структура, ссылка на паспорт.
+- [x] `.dockerignore` исключает `node_modules`, `dist` и артефакты тестов.
+
+**Принято: 2026-12-14.** Доказательства:
+
+- `docker compose build customer-spa seller-spa courier-spa` → 0;
+  `docker compose up -d --wait` → все healthy; `docker compose ps`: три SPA
+  `Up (healthy)` на 3000/3001/3002.
+- health/статика: `GET :3000/healthz` → 200; `GET :3000/orders/deadbeef` → 200 и
+  `index.html` (SPA fallback); `:3001/`, `:3002/` → 200.
+- кэш: `index.html` → `Cache-Control: no-cache`; хэшированный `assets/*.js` →
+  `max-age=31536000, public, immutable`.
+- прокси: `GET :3000/customer/catalog` без identity → `401` от BFF (proxy живой).
+- SSE через nginx: `curl -N :3000/customer/orders/<id>/stream` сразу отдал кадр
+  `event: status / id: 3 / status: delivered` и держал соединение до таймаута
+  (буферизации нет).
+- e2e: `E2E_TARGET=compose npm run test:e2e` → **2 passed** (12.8 с); обычный
+  `npm run test:e2e` → **2 passed** (18.0 с), после прогона 5173–5175 свободны;
+  seed `Inserted: 0`.
+- гейты: `npm ci` → 0 (lockfile сходится), `test` **143** (60 + 34 + 26 + 23),
+  `lint` 0 errors (5 прежних warning), `typecheck` 0, `build` 0, `git diff --check` 0.
+- CI-job добавлен; фактический прогон на GitHub Actions — после пуша (коммит делает
+  пользователь), локально выполнены все шаги job'а.
 
 ---
 
@@ -832,7 +1002,11 @@ F-B7 и F-B8 — F4/F5.
 - `doc/mvp-scope.md` — объём MVP, acceptance criteria.
 - `doc/architecture.md` — архитектура бэкенда.
 - `doc/docsfrontend-prompt.md` — историческая пошаговая инструкция (не нормативная).
-- `README.md` — быстрый старт бэкенда.
+- `docker/frontend.Dockerfile` — сборка SPA (node → nginx).
+- `docker/nginx/spa.conf.template` — nginx-конфиг SPA (fallback, кэш, SSE).
+- `tests/e2e/` — Playwright-сценарии и support-хелперы.
+- `.github/workflows/ci.yml` — CI (backend + job `frontend`).
+- `README.md` — быстрый старт бэкенда и фронтенда.
 - `core/src/shared/demo/seed.py` — seed-данные.
 - `clients/customer-bff/src/customer_bff/orders.py` — фактический checkout и SSE.
 - `clients/{customer,seller,courier}-bff/src/*/main.py` — entrypoint’ы BFF.
@@ -887,13 +1061,23 @@ F-B7 и F-B8 — F4/F5.
 
 `baseUrl: ''`, относительные пути. CORS не трогаем.
 
-### 17.2. Prod
+### 17.2. Prod / compose
 
-- nginx для каждого SPA.
-- Обязательно: `proxy_buffering off`, `proxy_read_timeout 3600s`,
-  `proxy_http_version 1.1`, `proxy_set_header Connection ''`.
-- Порты приложений: 3000/3001/3002.
-- `VITE_API_BASE_URL` — опционально; по умолчанию пусто (same-origin).
+| Сервис | Порт | Внутри | Upstream |
+|---|---|---|---|
+| customer-spa | 3000 | nginx:80 | `customer-bff:8001` |
+| seller-spa | 3001 | nginx:80 | `seller-bff:8002` |
+| courier-spa | 3002 | nginx:80 | `courier-bff:8003` |
+
+- Образ: `docker/frontend.Dockerfile` (build arg `APP`), multi-stage
+  `node:22-alpine` → `nginx:1.27-alpine`.
+- Конфиг: `docker/nginx/spa.conf.template` — `try_files … /index.html`, долгий кэш
+  статики, `index.html` без кэша, `/healthz` для healthcheck.
+- Обязательно для SSE: `proxy_buffering off`, `proxy_read_timeout 3600s`,
+  `proxy_http_version 1.1`, `proxy_set_header Connection ""`, `X-Accel-Buffering: no`.
+- `VITE_API_BASE_URL` — опционально; по умолчанию пусто (same-origin через nginx).
+- Проверка: `docker compose up -d --build --wait`, затем
+  `E2E_TARGET=compose npm run test:e2e`.
 
 ---
 
@@ -903,18 +1087,20 @@ F-B7 и F-B8 — F4/F5.
 |---|---|
 | Unit (Vitest) | `client.ts`, `useSSE`, `useCart`, money |
 | Component (Vitest + jsdom) | loading/error/empty/data на страницах |
-| Integration (Playwright) | customer checkout → seller ship → courier delivered → SSE |
+| Integration (Playwright, dev) | customer checkout → seller ship → courier delivered → SSE |
+| Integration (Playwright, compose) | То же против production-сборки за nginx (3000–3002) |
+| CI | lint + typecheck + test + build; compose up + Playwright (Chromium) |
 | Негативные | 401/403/404/409, повторный POST с тем же ключом |
-| Повторяемость | `docker compose down -v` + seed перед e2e |
+| Повторяемость | Остатки не расходуются, seed идемпотентен; e2e ищет заказ/доставку по новому `orderId` (чистый `down -v` + seed — опционально) |
 
 ---
 
 ## 19. Definition of Done фронта
 
-- [ ] `npm ci && npm run lint && npm run typecheck && npm run test && npm run build` — зелёные.
+- [x] `npm ci && npm run lint && npm run typecheck && npm run test && npm run build` — зелёные.
 - [ ] `generated.ts` соответствует `bff-openapi.yaml` (проверка drift в CI).
-- [ ] Все три приложения запускаются через compose.
-- [ ] Сквозной сценарий проходит в Playwright.
-- [ ] Нет `console.log`; PII не логируется.
+- [x] Все три приложения запускаются через compose (3000/3001/3002, nginx).
+- [x] Сквозной сценарий проходит в Playwright (dev и compose).
+- [x] Нет `console.log`; PII не логируется.
 - [ ] Базовые a11y-требования выполнены.
-- [ ] README обновлён.
+- [x] README обновлён.

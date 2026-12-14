@@ -17,3 +17,10 @@ htmlcov
 dist
 build
 *.egg-info
+node_modules
+**/node_modules
+frontends/*/dist
+playwright-report
+test-results
+coverage
+**/coverage
