@@ -209,3 +209,66 @@ services:
     environment:
       KAFKA_CLUSTERS_0_NAME: local
       KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:9092
+
+  customer-spa:
+    build:
+      context: .
+      dockerfile: docker/frontend.Dockerfile
+      args:
+        APP: customer-app
+    container_name: python-ee-customer-spa
+    ports:
+      - "3000:80"
+    environment:
+      BFF_PREFIX: /customer
+      BFF_UPSTREAM: customer-bff:8001
+    depends_on:
+      customer-bff:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/healthz || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  seller-spa:
+    build:
+      context: .
+      dockerfile: docker/frontend.Dockerfile
+      args:
+        APP: seller-app
+    container_name: python-ee-seller-spa
+    ports:
+      - "3001:80"
+    environment:
+      BFF_PREFIX: /seller
+      BFF_UPSTREAM: seller-bff:8002
+    depends_on:
+      seller-bff:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/healthz || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  courier-spa:
+    build:
+      context: .
+      dockerfile: docker/frontend.Dockerfile
+      args:
+        APP: courier-app
+    container_name: python-ee-courier-spa
+    ports:
+      - "3002:80"
+    environment:
+      BFF_PREFIX: /courier
+      BFF_UPSTREAM: courier-bff:8003
+    depends_on:
+      courier-bff:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/healthz || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12

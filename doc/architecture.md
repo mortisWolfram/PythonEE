@@ -1126,7 +1126,13 @@ uv run python scripts/seed_demo.py
 | UI показывает `HTTP 500` на всех страницах | Docker/backend остановлен, Vite-прокси не достучался до BFF | `docker compose ps`; `docker compose up -d --wait` |
 | Каталог пуст | Seed не выполнен / БД сброшена | `uv run python scripts/seed_demo.py` |
 | Нет топиков Kafka | `kafka-init` не отработал | `docker compose run --rm kafka-init` |
-| Статус не меняется по SSE | Прокси буферизует поток (F5/nginx) | Локально проверить порт 5173; для nginx — `proxy_buffering off` |
+| Статус не меняется по SSE | Прокси буферизует поток | Dev: проверить порт 5173; compose: в nginx должно быть `proxy_buffering off` (`docker/nginx/spa.conf.template`) |
+| SPA 3000–3002: `502` на API | BFF не healthy / неверный upstream в compose | `docker compose ps`; `docker compose logs customer-spa` |
+| Прямой заход на `/orders/<id>` → 404 в compose | Нет SPA fallback в nginx | `try_files $uri $uri/ /index.html` в шаблоне |
+| `docker compose build` SPA падает на `npm ci` | Изменён `package-lock.json`, но не манифесты / нет доступа к registry | `cmd /c "npm ci"` локально; пересобрать `docker compose build customer-spa --no-cache` |
+| `test:e2e`: `Executable doesn't exist ... chrome` | Нет браузера Playwright | Windows: должен найтись Chrome (`channel: 'chrome'`); Linux/CI: `npx playwright install chromium` |
+| `test:e2e`: `Executable doesn't exist ... ffmpeg` | Нет ffmpeg для video-артефактов | `npx playwright install ffmpeg` (или `npm run e2e:install`) |
+| `test:e2e`: «Стенд не поднят» | Compose остановлен | `docker compose up -d --wait`; seed выполнится в globalSetup |
 | `core` unhealthy сразу после `up` | Миграции/консьюмеры ещё стартуют | Подождать 10–20 с, `docker compose logs -f core` |
 | Кракозябры в выводе скриптов | Кодовая страница консоли | `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8` |
 
@@ -1163,9 +1169,19 @@ cmd /c "npm run test"
 cmd /c "npm run build"
 ```
 
-Все четыре должны завершиться с кодом 0. Python-гейты запускаются через
-`tasks.ps1` (`ruff` + import-linter + `mypy` + `pytest`); в `pytest` входят
-integration/e2e, поэтому Docker должен быть запущен:
+Все четыре должны завершиться с кодом 0. С F4 добавляется сквозной
+браузерный гейт — `cmd /c "npm run test:e2e"` (требует поднятого compose,
+см. §14.1.13). С F5 production-путь проверяется отдельно:
+
+```powershell
+docker compose up -d --build --wait
+$env:E2E_TARGET = 'compose'
+cmd /c "npm run test:e2e"
+```
+
+Python-гейты запускаются через `tasks.ps1` (`ruff` +
+import-linter + `mypy` + `pytest`); в `pytest` входят integration/e2e,
+поэтому Docker должен быть запущен:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\tasks.ps1 check
@@ -1183,10 +1199,88 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tasks.ps1 test-bff
 Топики создаются скриптом `infra/kafka/create-topics.sh`; состав
 синхронизирован с `contracts/topics.md` и проверяется в CI.
 
+#### 14.1.13. Автоматизированный e2e: Playwright (F4)
+
+Сквозной сценарий `customer checkout → seller ship → courier delivered →
+customer SSE` живёт в `tests/e2e/` и запускается на compose-стенде:
+
+```powershell
+docker compose up -d --wait          # 8000–8003 healthy
+cmd /c "npm run test:e2e"            # Playwright сам поднимет SPA 5173–5175
+```
+
+- Playwright `webServer` поднимает три Vite-сервера; при `reuseExistingServer`
+  уже запущенные dev-серверы переиспользуются (локально), в CI — всегда новые.
+- `global-setup.ts` проверяет `/health` у core и трёх BFF и идемпотентно
+  засеивает демо-данные внутри контейнера:
+  `docker compose exec -T core uv run --no-sync python /app/scripts/seed_demo.py`.
+  Пропуск сида — `E2E_SKIP_SEED=1` (если данные уже есть или CI сидирует сам).
+- Браузер: на Windows используется установленный Chrome (`channel: 'chrome'`),
+  поэтому `npx playwright install` не нужен. Для Linux/CI:
+  `npx playwright install chromium` и `E2E_CHANNEL=chromium` (или `npm run
+  e2e:install`, затем запуск без `E2E_CHANNEL`). Для video-артефактов один раз
+  нужен `npx playwright install ffmpeg` (входит в `npm run e2e:install`).
+- Переопределение адресов — `E2E_CUSTOMER_URL`, `E2E_SELLER_URL`,
+  `E2E_COURIER_URL`; браузер — `E2E_CHANNEL`.
+- Что проверяется: заказ создаётся из UI; seller видит его после Kafka-lag и
+  отгружает; polling без перезагрузки доводит бейдж до `shipped`; courier
+  находит доставку по `orderId`, отмечает `delivered`; customer получает
+  `delivered` по SSE (версия заказа растёт, `lastEventId` заполнен, страница
+  не перезагружалась). Отдельный тест — клиентская валидация checkout без POST.
+- Артефакты при падении: `playwright-report/`, `test-results/` (в `.gitignore`).
+- Остатки товаров при checkout не расходуются, поэтому повторные прогоны не
+  требуют пересоздания БД; заказы ищутся строго по новому `orderId`.
+
+#### 14.1.14. Production-сборка SPA в compose (F5)
+
+Три SPA собираются в nginx-образы и поднимаются вместе со стендом:
+
+```powershell
+docker compose up -d --build --wait
+# customer 3000, seller 3001, courier 3002
+curl http://localhost:3000/healthz
+```
+
+- `docker/frontend.Dockerfile` — build-arg `APP` (`customer-app`/`seller-app`/
+  `courier-app`): stage 1 `node:22-alpine` (`npm ci` + `npm run build -w $APP`),
+  stage 2 `nginx:1.27-alpine`.
+- `docker/nginx/spa.conf.template` — один конфиг на все SPA; официальный образ
+  подставляет `${BFF_PREFIX}` (`/customer`) и `${BFF_UPSTREAM}`
+  (`customer-bff:8001`).
+- SPA fallback: `try_files $uri $uri/ /index.html` — прямой заход на `/orders/<id>`
+  не даёт 404; `index.html` — no-cache, хэшированная статика — `immutable`.
+- SSE: `proxy_buffering off`, `proxy_cache off`, `proxy_read_timeout 3600s`,
+  `proxy_http_version 1.1`, `Connection ""`, `X-Accel-Buffering: no`.
+- Проверка production-пути Playwright'ом:
+
+```powershell
+$env:E2E_TARGET = 'compose'
+cmd /c "npm run test:e2e"
+```
+
+`webServer` в этом режиме отключён, URL — 3000/3001/3002, `globalSetup`
+дополнительно проверяет `/healthz` SPA. Обычный `npm run test:e2e` по-прежнему
+использует Vite (5173–5175). Seed и проверка `/health` бэкенда — те же.
+
+- Пересборка после изменений кода:
+
+```powershell
+docker compose build customer-spa
+docker compose up -d customer-spa
+```
+
+- SPA открывается, API даёт `502` → BFF не healthy или изменилось имя сервиса:
+  `docker compose ps`, `docker compose logs customer-spa`.
+- SSE «зависает» (snapshot есть, события не идут) → проверить
+  `proxy_buffering off` в `docker/nginx/spa.conf.template`; dev-порт 5173 эту
+  проблему не воспроизводит.
+
 ### 14.2. Контейнеры
 
 - `core` — FastAPI + consumers + outbox relay.
 - `customer-bff`, `seller-bff`, `courier-bff` — отдельные контейнеры.
+- `customer-spa`, `seller-spa`, `courier-spa` — nginx со статикой SPA
+  (3000/3001/3002), проксируют `/customer`, `/seller`, `/courier` в BFF.
 - `kafka-init` — создание топиков.
 - Postgres, Kafka, Schema Registry (optional), Kafka UI.
 
@@ -1198,6 +1292,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tasks.ps1 test-bff
   манифесты, топики.
 - E2E на testcontainers (Kafka + Postgres).
 - `docker compose config`/`build`.
+- Job `frontend`: `npm ci`, lint/typecheck/test/build, `docker compose up -d --wait`,
+  Chromium и Playwright в режиме `E2E_TARGET=compose`; при падении — отчёт и логи.
 - Phase 7: зелёный прогон на GitHub Actions — критерий выхода.
 
 ---

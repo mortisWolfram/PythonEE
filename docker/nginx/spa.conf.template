@@ -1,0 +1,52 @@
+# Шаблон для всех трёх SPA: envsubst официального образа подставит
+# ${BFF_PREFIX} и ${BFF_UPSTREAM}; nginx-переменные ($uri, $host, ...) не трогает.
+server {
+    listen 80;
+    server_name _;
+
+    root /usr/share/nginx/html;
+    index index.html;
+    server_tokens off;
+
+    # Healthcheck compose: простой 200 без записи в access_log.
+    location = /healthz {
+        access_log off;
+        add_header Content-Type text/plain;
+        return 200 "ok";
+    }
+
+    # Статика — долгий иммутабельный кэш; отсутствующий файл отдаёт честный 404.
+    location ~* \.(js|css|woff2?|ttf|png|jpe?g|gif|svg|ico|map)$ {
+        try_files $uri =404;
+        expires 1y;
+        add_header Cache-Control "public, immutable";
+    }
+
+    # index.html не кэшируем, чтобы после деплоя клиент получил новую сборку.
+    location = /index.html {
+        add_header Cache-Control "no-cache";
+    }
+
+    # API проксируется в BFF с сохранением пути (/customer/orders -> BFF /customer/orders).
+    location ${BFF_PREFIX}/ {
+        proxy_pass http://${BFF_UPSTREAM};
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+
+        # SSE: отключаем буферизацию и ставим длинные таймауты.
+        proxy_buffering off;
+        proxy_cache off;
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
+        add_header X-Accel-Buffering no;
+    }
+
+    # SPA fallback: прямой заход на /orders/<id> отдаёт index.html, а не 404.
+    location / {
+        try_files $uri $uri/ /index.html;
+    }
+}

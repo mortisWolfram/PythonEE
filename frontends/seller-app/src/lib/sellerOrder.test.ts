@@ -312,6 +312,7 @@ describe('isShipSettled', () => {
     expect(
       isShipSettled(
         makeOrder({
+          status: 'shipped',
           items: [
             {
               productId: 'p1',
@@ -337,6 +338,7 @@ describe('isShipSettled', () => {
     expect(
       isShipSettled(
         makeOrder({
+          status: 'shipped',
           items: [
             {
               productId: 'p1',
@@ -349,6 +351,25 @@ describe('isShipSettled', () => {
         }),
       ),
     ).toBe(true);
+  });
+
+  it('is false when every item is shipped but the order is still new (read-model lag)', () => {
+    expect(
+      isShipSettled(
+        makeOrder({
+          status: 'new',
+          items: [
+            {
+              productId: 'p1',
+              name: 'Widget',
+              quantity: 1,
+              unitPrice: { amount: '100.00', currency: 'RUB' },
+              shipped: true,
+            },
+          ],
+        }),
+      ),
+    ).toBe(false);
   });
 });
 
@@ -432,6 +453,28 @@ describe('nextPollIntervalMs', () => {
         order: shippedOrder,
       }),
     ).toBe(false);
+  });
+
+  it('keeps polling when items are shipped but the order status is still new', () => {
+    expect(
+      nextPollIntervalMs({
+        shipAccepted: true,
+        pollTimedOut: false,
+        hasError: false,
+        order: makeOrder({
+          status: 'new',
+          items: [
+            {
+              productId: 'p1',
+              name: 'Widget',
+              quantity: 1,
+              unitPrice: { amount: '100.00', currency: 'RUB' },
+              shipped: true,
+            },
+          ],
+        }),
+      }),
+    ).toBe(2000);
   });
 
   it('stops on a polling error', () => {
